@@ -25,7 +25,7 @@ _worker_inputs_method1 = {}
 
 
 def _worker_init_method1(
-    image2d_detector_method0, dict_ifu2detector, naxis1_detector, naxis1_ifu, nslices, wv_crpix1, wv_crval1, wv_cdelt1
+    image2d_detector_method0, dict_ifu2detector, naxis1_detector, naxis2_ifu, nslices, wv_crpix1, wv_crval1, wv_cdelt1
 ):
     """Initialiser executed once per worker process at Pool startup.
 
@@ -37,7 +37,7 @@ def _worker_init_method1(
         "image2d_detector_method0": image2d_detector_method0,
         "dict_ifu2detector": dict_ifu2detector,
         "naxis1_detector": naxis1_detector,
-        "naxis1_ifu": naxis1_ifu,
+        "naxis2_ifu": naxis2_ifu,
         "nslices": nslices,
         "wv_crpix1": wv_crpix1,
         "wv_crval1": wv_crval1,
@@ -57,7 +57,7 @@ def _worker_method1(islice):
         image2d_detector_method0=_worker_inputs_method1["image2d_detector_method0"],
         dict_ifu2detector=_worker_inputs_method1["dict_ifu2detector"],
         naxis1_detector=_worker_inputs_method1["naxis1_detector"],
-        naxis1_ifu=_worker_inputs_method1["naxis1_ifu"],
+        naxis2_ifu=_worker_inputs_method1["naxis2_ifu"],
         wv_crpix1=_worker_inputs_method1["wv_crpix1"],
         wv_crval1=_worker_inputs_method1["wv_crval1"],
         wv_cdelt1=_worker_inputs_method1["wv_cdelt1"],
@@ -70,7 +70,7 @@ def _worker_method1(islice):
 def compute_image2d_rss_from_detector_method1(
     image2d_detector_method0,
     naxis1_detector,
-    naxis1_ifu,
+    naxis2_ifu,
     nslices,
     dict_ifu2detector,
     wcs3d,
@@ -88,8 +88,8 @@ def compute_image2d_rss_from_detector_method1(
     naxis1_detector : `~astropy.units.Quantity`
         Number of pixels in the first axis of the detector image
         (dispersion direction)
-    naxis1_ifu : `~astropy.units.Quantity`
-        Number of pixels in the first axis of the IFU image.
+    naxis2_ifu : `~astropy.units.Quantity`
+        Number of pixels in the second axis of the IFU image.
     nslices : int
         Number of slices in the IFU image.
     dict_ifu2detector : dict
@@ -123,7 +123,7 @@ def compute_image2d_rss_from_detector_method1(
     wv_cunit1, wv_crpix1, wv_crval1, wv_cdelt1 = get_wvparam_from_wcs3d(wcs3d)
 
     # Initialize image
-    image2d_rss_method1 = np.zeros((naxis1_ifu.value * nslices, naxis1_detector.value))
+    image2d_rss_method1 = np.zeros((naxis2_ifu.value * nslices, naxis1_detector.value))
 
     logger.debug("Rectifying...")
     t0 = time.time()
@@ -143,7 +143,7 @@ def compute_image2d_rss_from_detector_method1(
                 image2d_detector_method0=image2d_detector_method0,
                 dict_ifu2detector=dict_ifu2detector,
                 naxis1_detector=naxis1_detector,
-                naxis1_ifu=naxis1_ifu,
+                naxis2_ifu=naxis2_ifu,
                 wv_crpix1=wv_crpix1,
                 wv_crval1=wv_crval1,
                 wv_cdelt1=wv_cdelt1,
@@ -151,8 +151,8 @@ def compute_image2d_rss_from_detector_method1(
                 logger=logger,
             )
             # insert slice in final image
-            i1_rss_index = islice * naxis1_ifu.value
-            i2_rss_index = i1_rss_index + naxis1_ifu.value
+            i1_rss_index = islice * naxis2_ifu.value
+            i2_rss_index = i1_rss_index + naxis2_ifu.value
             image2d_rss_method1[i1_rss_index:i2_rss_index, :] += single_slice2d[:, :]
         if logger_level_in_use > logging.DEBUG:
             console.print("")  # new line after the progress dots
@@ -166,7 +166,7 @@ def compute_image2d_rss_from_detector_method1(
                 image2d_detector_method0,
                 dict_ifu2detector,
                 naxis1_detector,
-                naxis1_ifu,
+                naxis2_ifu,
                 nslices,
                 wv_crpix1,
                 wv_crval1,
@@ -175,8 +175,8 @@ def compute_image2d_rss_from_detector_method1(
         ) as pool:
             # insert slices in final image as they are completed
             for islice, local_rss in pool.imap_unordered(_worker_method1, range(nslices)):
-                i1_rss_index = islice * naxis1_ifu.value
-                i2_rss_index = i1_rss_index + naxis1_ifu.value
+                i1_rss_index = islice * naxis2_ifu.value
+                i2_rss_index = i1_rss_index + naxis2_ifu.value
                 image2d_rss_method1[i1_rss_index:i2_rss_index, :] = local_rss[:, :]
 
     t1 = time.time()

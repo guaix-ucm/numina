@@ -51,10 +51,10 @@ def generate_image3d_method0_ifu(
         Simulated wavelengths of the photons in the IFU.
     bins_x_ifu : `~numpy.ndarray`
         Bin edges in the naxis1_ifu direction
-        (along the slice).
+        (perpendicular to the slice).
     bins_y_ifu : `~numpy.ndarray`
         Bin edges in the naxis2_ifu direction
-        (perpendicular to the slice).
+        (along the slice).
     bins_wave : `~numpy.ndarray`
         Bin edges in the wavelength direction.
     prefix_intermediate_fits : str

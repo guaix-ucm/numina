@@ -86,11 +86,12 @@ def _worker_init_method0(
     simulated_x_ifu_all,
     simulated_y_ifu_all,
     simulated_wave_all,
-    naxis1_ifu,
+    naxis2_ifu,
     naxis1_detector,
     naxis2_detector,
     nslices,
-    bins_x_ifu,
+    noversampling_slice_width,
+    bins_y_ifu,
     bins_wave,
     bins_x_detector,
     bins_y_detector,
@@ -108,11 +109,12 @@ def _worker_init_method0(
         "simulated_x_ifu_all": simulated_x_ifu_all,
         "simulated_y_ifu_all": simulated_y_ifu_all,
         "simulated_wave_all": simulated_wave_all,
-        "naxis1_ifu": naxis1_ifu,
+        "naxis2_ifu": naxis2_ifu,
         "naxis1_detector": naxis1_detector,
         "naxis2_detector": naxis2_detector,
         "nslices": nslices,
-        "bins_x_ifu": bins_x_ifu,
+        "noversampling_slice_width": noversampling_slice_width,
+        "bins_y_ifu": bins_y_ifu,
         "bins_wave": bins_wave,
         "bins_x_detector": bins_x_detector,
         "bins_y_detector": bins_y_detector,
@@ -130,7 +132,7 @@ def _worker_method0(islice):
     calls the update function, and returns results."""
     local_rss = np.zeros(
         (
-            _worker_inputs_method0["naxis1_ifu"].value * _worker_inputs_method0["nslices"],
+            _worker_inputs_method0["naxis2_ifu"].value * _worker_inputs_method0["nslices"],
             _worker_inputs_method0["naxis1_detector"].value,
         ),
         dtype=int,
@@ -141,11 +143,12 @@ def _worker_method0(islice):
 
     update_image2d_rss_detector_method0(
         islice=islice,
+        noversampling_slice_width=_worker_inputs_method0["noversampling_slice_width"],
         simulated_x_ifu_all=_worker_inputs_method0["simulated_x_ifu_all"],
         simulated_y_ifu_all=_worker_inputs_method0["simulated_y_ifu_all"],
         simulated_wave_all=_worker_inputs_method0["simulated_wave_all"],
-        naxis1_ifu=_worker_inputs_method0["naxis1_ifu"],
-        bins_x_ifu=_worker_inputs_method0["bins_x_ifu"],
+        naxis2_ifu=_worker_inputs_method0["naxis2_ifu"],
+        bins_y_ifu=_worker_inputs_method0["bins_y_ifu"],
         bins_wave=_worker_inputs_method0["bins_wave"],
         bins_x_detector=_worker_inputs_method0["bins_x_detector"],
         bins_y_detector=_worker_inputs_method0["bins_y_detector"],
@@ -164,6 +167,7 @@ def ifu_simulator(
     naxis1_detector,
     naxis2_detector,
     nslices,
+    noversampling_slice_width,
     noversampling_whitelight,
     scene_fname,
     flux_factor,
@@ -209,6 +213,14 @@ def ifu_simulator(
         Detector NAXIS2, spatial direction (slices).
     nslices : int
         Number of IFU slices.
+    noversampling_slice_width : int
+        Number of IFU pixels spanned by the width of each slice (along
+        NAXIS1 of the IFU). It must satisfy
+        nslices * noversampling_slice_width = NAXIS1 of the IFU.
+        Each IFU pixel across the slice width corresponds to one detector
+        pixel along the dispersion direction, i.e., the image of each
+        slice spans noversampling_slice_width pixels in the spectral
+        direction of the detector.
     noversampling_whitelight : int
         Oversampling factor (integer number) to generate the white
         light image.
@@ -261,7 +273,9 @@ def ifu_simulator(
     ncores : int
         Number of CPU cores to be used for parallel processing. If ncores=1,
         no parallel processing is used. If ncores > 1, the computation is
-        parallelised using multiprocessing.Pool. Default is 1 (no parallelisation).
+        parallelised using multiprocessing.Pool. The value is capped at the
+        number of available CPU cores (os.cpu_count) and at nslices.
+        Default is 1 (no parallelisation).
     prefix_intermediate_fits : str
         Prefix for output intermediate FITS files. If the length of
         this string is 0, no output is generated.
@@ -309,16 +323,20 @@ def ifu_simulator(
     # If ncores > 1, we will use parallel processing.
     # We will check the number of available CPU cores and adjust ncores
     # if it exceeds the available cores or if os.cpu_count() returns None.
+    # In addition, ncores is capped at nslices, since the parallel tasks
+    # are distributed by slice and additional processes would be idle.
     if ncores > 1:
         cpu_count = os.cpu_count()
         if cpu_count is None:
-            if ncores > 1:
-                logger.warning("[cyan]WARNING: os.cpu_count() returned None, using ncores=1 instead[/cyan]")
-                ncores = 1
+            logger.warning("[cyan]WARNING: os.cpu_count() returned None, using ncores=1 instead[/cyan]")
+            ncores = 1
         else:
             if ncores > cpu_count:
                 logger.warning(f"[cyan]WARNING: ncores={ncores} exceeds available CPU cores ({cpu_count})[/cyan]")
-                ncores = cpu_count - 1
+                ncores = cpu_count
+            if ncores > nslices:
+                logger.warning(f"[cyan]WARNING: ncores={ncores} exceeds number of slices ({nslices})[/cyan]")
+                ncores = nslices
             logger.info(f"os.cpu_count() returned {cpu_count}, using ncores={ncores} for parallel computation")
 
     if plots:
@@ -332,6 +350,14 @@ def ifu_simulator(
     max_x_ifu = naxis1_ifu + 0.5 * u.pix
     min_y_ifu = 0.5 * u.pix
     max_y_ifu = naxis2_ifu + 0.5 * u.pix
+
+    # Check that the slices cover exactly the IFU field of view: the slices
+    # are oriented along NAXIS2, and each one spans noversampling_slice_width
+    # pixels along NAXIS1
+    if nslices * noversampling_slice_width != naxis1_ifu.value:
+        raise_ValueError(
+            f"Unexpected slice layout: {nslices=} * {noversampling_slice_width=} != naxis1_ifu={naxis1_ifu.value}"
+        )
 
     # Wavelength limits
     wv_cunit1, wv_crpix1, wv_crval1, wv_cdelt1 = get_wvparam_from_wcs3d(wcs3d)
@@ -562,7 +588,7 @@ def ifu_simulator(
     bins_y_ifu = (0.5 + np.arange(naxis2_ifu.value + 1)) * u.pix
     bins_wave = (
         wv_crval1
-        + ((np.arange(naxis2_detector.value + 1) + 1) * u.pix - wv_crpix1) * wv_cdelt1
+        + ((np.arange(naxis1_detector.value + 1) + 1) * u.pix - wv_crpix1) * wv_cdelt1
         - 0.5 * u.pix * wv_cdelt1
     )
     generate_image3d_method0_ifu(
@@ -590,7 +616,8 @@ def ifu_simulator(
     bins_y_detector = np.linspace(start=0.5, stop=naxis2_detector.value + 0.5, num=naxis2_detector.value + 1)
 
     # Read ifu2detector transformations
-    dict_ifu2detector = json.loads(open(faux_dict["model_ifu2detector"], mode="rt").read())
+    with open(faux_dict["model_ifu2detector"], mode="rt") as f:
+        dict_ifu2detector = json.load(f)
 
     # Additional degradation in the spectral direction
     # (in units of detector pixels)
@@ -601,7 +628,7 @@ def ifu_simulator(
     )
 
     # Initialize images
-    image2d_rss_method0 = np.zeros((naxis1_ifu.value * nslices, naxis1_detector.value), dtype=int)
+    image2d_rss_method0 = np.zeros((naxis2_ifu.value * nslices, naxis1_detector.value), dtype=int)
     image2d_detector_method0 = np.zeros(
         (naxis2_detector.value, naxis1_detector.value)
     )  # float type to be able to include noise and flatfield effects
@@ -620,11 +647,12 @@ def ifu_simulator(
                     console.print(".", end="")
             update_image2d_rss_detector_method0(
                 islice=islice,
+                noversampling_slice_width=noversampling_slice_width,
                 simulated_x_ifu_all=simulated_x_ifu_all,
                 simulated_y_ifu_all=simulated_y_ifu_all,
                 simulated_wave_all=simulated_wave_all,
-                naxis1_ifu=naxis1_ifu,
-                bins_x_ifu=bins_x_ifu,
+                naxis2_ifu=naxis2_ifu,
+                bins_y_ifu=bins_y_ifu,
                 bins_wave=bins_wave,
                 bins_x_detector=bins_x_detector,
                 bins_y_detector=bins_y_detector,
@@ -640,9 +668,8 @@ def ifu_simulator(
         # Parallel path using multiprocessing.Pool.
         # Large input arrays are loaded into each worker once via the initializer,
         # so only the slice index is passed per task, minimising serialisation overhead.
-        # Number of workers is capped at physical core count and at nslices to avoid
-        # spawning idle processes.
-        cpu_count = os.cpu_count()
+        # Number of workers has already been capped at the number of available
+        # CPU cores (os.cpu_count) and at nslices to avoid spawning idle processes.
         with Pool(
             processes=ncores,
             initializer=_worker_init_method0,
@@ -650,11 +677,12 @@ def ifu_simulator(
                 simulated_x_ifu_all,
                 simulated_y_ifu_all,
                 simulated_wave_all,
-                naxis1_ifu,
+                naxis2_ifu,
                 naxis1_detector,
                 naxis2_detector,
                 nslices,
-                bins_x_ifu,
+                noversampling_slice_width,
+                bins_y_ifu,
                 bins_wave,
                 bins_x_detector,
                 bins_y_detector,
@@ -737,7 +765,7 @@ def ifu_simulator(
     image2d_rss_method1 = compute_image2d_rss_from_detector_method1(
         image2d_detector_method0=image2d_detector_method0,
         naxis1_detector=naxis1_detector,
-        naxis1_ifu=naxis1_ifu,
+        naxis2_ifu=naxis2_ifu,
         nslices=nslices,
         dict_ifu2detector=dict_ifu2detector,
         wcs3d=wcs3d,
@@ -764,9 +792,10 @@ def ifu_simulator(
     image3d_ifu_method1 = compute_image3d_ifu_from_rss_method1(
         image2d_rss_method1=image2d_rss_method1,
         naxis1_detector=naxis1_detector,
-        naxis2_ifu=naxis2_ifu,
         naxis1_ifu=naxis1_ifu,
+        naxis2_ifu=naxis2_ifu,
         nslices=nslices,
+        noversampling_slice_width=noversampling_slice_width,
         logger=logger,
     )
 

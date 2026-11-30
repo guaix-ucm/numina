@@ -135,8 +135,8 @@ def generate_image2d_method0_ifu(
     if plots:
         fig, ax = plt.subplots(figsize=(6.4, 6.4))
         img = ax.imshow(image2d_method0_ifu, origin="lower", interpolation="None")
-        ax.set_xlabel("X axis (array index)  [parallel to the slices]")
-        ax.set_ylabel("Y axis (array index)  [perpendicular to the slices]")
+        ax.set_xlabel("X axis (array index)  [perpendicular to the slices]")
+        ax.set_ylabel("Y axis (array index)  [parallel to the slices]")
         if instname is not None:
             title = f"{instname} "
         else:

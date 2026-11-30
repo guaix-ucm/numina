@@ -187,9 +187,10 @@ def generate_geometry_for_scene_block(
         simulated_y_ifu = rng.uniform(low=min_y_ifu.value, high=max_y_ifu.value, size=nphotons)
     elif "slices" in geometry_type:
         slice_list = parse_slice_numbers(geometry_type)
-        # simulate photons in the selected slices (assuming that the slices are parallel to the X axis and
-        # that they cover the whole X range of the IFU)
-        slice_width_y = (max_y_ifu - min_y_ifu) / nslices
+        # simulate photons in the selected slices (assuming that the slices are parallel to the Y axis,
+        # that they cover the whole Y range of the IFU, and that slice number 1 is the one at the
+        # lowest X values)
+        slice_width_x = (max_x_ifu - min_x_ifu) / nslices
         nphotons_per_slice = nphotons // len(slice_list)
         remainder_photons = nphotons % len(slice_list)
         if remainder_photons != 0:
@@ -198,24 +199,24 @@ def generate_geometry_for_scene_block(
                 f"Simulating {remainder_photons} extra photons in first slice to reach the number of photons."
             )
         for islice in slice_list:
-            lower_y_ifu = min_y_ifu + (islice - 1) * slice_width_y
-            upper_y_ifu = min_y_ifu + islice * slice_width_y
+            lower_x_ifu = min_x_ifu + (islice - 1) * slice_width_x
+            upper_x_ifu = min_x_ifu + islice * slice_width_x
             if simulated_x_ifu is None:
                 simulated_x_ifu = rng.uniform(
-                    low=min_x_ifu.value, high=max_x_ifu.value, size=nphotons_per_slice + remainder_photons
+                    low=lower_x_ifu.value, high=upper_x_ifu.value, size=nphotons_per_slice + remainder_photons
                 )
                 simulated_y_ifu = rng.uniform(
-                    low=lower_y_ifu.value, high=upper_y_ifu.value, size=nphotons_per_slice + remainder_photons
+                    low=min_y_ifu.value, high=max_y_ifu.value, size=nphotons_per_slice + remainder_photons
                 )
             else:
                 simulated_x_ifu = np.concatenate(
-                    (simulated_x_ifu, rng.uniform(low=min_x_ifu.value, high=max_x_ifu.value, size=nphotons_per_slice))
+                    (
+                        simulated_x_ifu,
+                        rng.uniform(low=lower_x_ifu.value, high=upper_x_ifu.value, size=nphotons_per_slice),
+                    )
                 )
                 simulated_y_ifu = np.concatenate(
-                    (
-                        simulated_y_ifu,
-                        rng.uniform(low=lower_y_ifu.value, high=upper_y_ifu.value, size=nphotons_per_slice),
-                    )
+                    (simulated_y_ifu, rng.uniform(low=min_y_ifu.value, high=max_y_ifu.value, size=nphotons_per_slice))
                 )
         if len(simulated_x_ifu) != nphotons:
             raise ValueError(f"Unexpected {len(simulated_x_ifu)=} != {nphotons=}")

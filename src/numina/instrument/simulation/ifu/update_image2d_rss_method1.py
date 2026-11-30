@@ -24,7 +24,7 @@ def update_image2d_rss_method1(
     image2d_detector_method0,
     dict_ifu2detector,
     naxis1_detector,
-    naxis1_ifu,
+    naxis2_ifu,
     wv_crpix1,
     wv_crval1,
     wv_cdelt1,
@@ -45,8 +45,8 @@ def update_image2d_rss_method1(
         plane to (X, Y) coordinates in the detector.
     naxis1_detector : `~astropy.units.Quantity`
         Detector NAXIS1 (along the spectral direction).
-    naxis1_ifu : `~astropy.units.Quantity`
-        IFU NAXIS1 (along the slice).
+    naxis2_ifu : `~astropy.units.Quantity`
+        IFU NAXIS2 (along the slice).
     wv_crpix1 : `~astropy.units.Quantity`
         CRPIX1 value along the spectral direction.
     wv_crval1 : `~astropy.units.Quantity`
@@ -72,13 +72,13 @@ def update_image2d_rss_method1(
 
     slice_id = islice + 1
 
-    # minimum and maximum pixel X coordinate defining the IFU focal plane
-    min_x_ifu = 0.5 * u.pix
-    max_x_ifu = naxis1_ifu + 0.5 * u.pix
+    # minimum and maximum pixel Y coordinate defining the IFU focal plane
+    min_y_ifu = 0.5 * u.pix
+    max_y_ifu = naxis2_ifu + 0.5 * u.pix
 
     # determine upper and lower frontiers of each slice in the detector
-    x_ifu_lower = np.repeat([min_x_ifu.value], naxis1_detector.value)
-    x_ifu_upper = np.repeat([max_x_ifu.value], naxis1_detector.value)
+    y_ifu_lower = np.repeat([min_y_ifu.value], naxis1_detector.value)
+    y_ifu_upper = np.repeat([max_y_ifu.value], naxis1_detector.value)
 
     # wavelength values at each pixel in the spectral direction of the detector
     wavelength = wv_crval1 + ((np.arange(naxis1_detector.value) + 1) * u.pix - wv_crpix1) * wv_cdelt1
@@ -88,7 +88,6 @@ def update_image2d_rss_method1(
     wmax = wmin + naxis1_detector * wv_cdelt1
 
     # use model to predict location in detector
-    # important: reverse here X <-> Y
     wavelength_unit = Unit(dict_ifu2detector["wavelength-unit"])
     dumdict = dict_ifu2detector["contents"][islice]
     order = dumdict["order"]
@@ -96,14 +95,14 @@ def update_image2d_rss_method1(
     bij = np.array(dumdict["bij"])
 
     x_detector_lower_index, y_detector_lower_index = fmap(
-        order=order, aij=aij, bij=bij, x=x_ifu_lower, y=wavelength.to(wavelength_unit).value
+        order=order, aij=aij, bij=bij, x=y_ifu_lower, y=wavelength.to(wavelength_unit).value
     )
     # subtract 1 to work with array indices
     x_detector_lower_index -= 1
     y_detector_lower_index -= 1
 
     x_detector_upper_index, y_detector_upper_index = fmap(
-        order=order, aij=aij, bij=bij, x=x_ifu_upper, y=wavelength.to(wavelength_unit).value
+        order=order, aij=aij, bij=bij, x=y_ifu_upper, y=wavelength.to(wavelength_unit).value
     )
     # subtract 1 to work with array indices
     x_detector_upper_index -= 1
@@ -174,21 +173,21 @@ def update_image2d_rss_method1(
         plt.show()
 
     # mathematical transformation for the considered slice
-    i1_rss_index = islice * naxis1_ifu.value
-    i2_rss_index = i1_rss_index + naxis1_ifu.value
+    i1_rss_index = islice * naxis2_ifu.value
+    i2_rss_index = i1_rss_index + naxis2_ifu.value
     if debug:
         logger.debug(f"{i1_rss_index=}, {i2_rss_index=}, {i2_rss_index - i1_rss_index=}")
     # generate a grid to compute the 2D transformation
     nx_grid_rss = 20
     ny_grid_rss = 20
     # points along the slice in the IFU focal pline
-    x_ifu_grid = np.tile(np.linspace(1, naxis1_ifu.value, num=ny_grid_rss), nx_grid_rss)
+    y_ifu_grid = np.tile(np.linspace(1, naxis2_ifu.value, num=ny_grid_rss), nx_grid_rss)
     wavelength_grid = np.repeat(np.linspace(wmin, wmax, num=nx_grid_rss), ny_grid_rss)
     # pixel in the RSS image
     wavelength_grid_pixel_rss = (wavelength_grid - wv_crval1) / wv_cdelt1 + wv_crpix1
     if debug:
         fig, ax = plt.subplots(figsize=(6.4 * 2, 4.8))
-        ax.plot(wavelength_grid_pixel_rss.value, x_ifu_grid + i1_rss_index, "r.")
+        ax.plot(wavelength_grid_pixel_rss.value, y_ifu_grid + i1_rss_index, "r.")
         ax.set_xlabel("RSS pixel in wavelength direction")
         ax.set_ylabel("RSS pixel in spatial direction")
         plt.tight_layout()
@@ -198,17 +197,7 @@ def update_image2d_rss_method1(
         order=order,
         aij=aij,
         bij=bij,
-        x=x_ifu_grid,
-        y=wavelength_grid.to(wavelength_unit).value,  # ignore PyCharm warning here
-    )
-    x_hawaii_grid_index -= 1
-    y_hawaii_grid_index -= 1
-
-    x_hawaii_grid_index, y_hawaii_grid_index = fmap(
-        order=order,
-        aij=aij,
-        bij=bij,
-        x=x_ifu_grid,
+        x=y_ifu_grid,
         y=wavelength_grid.to(wavelength_unit).value,  # ignore PyCharm warning here
     )
     x_hawaii_grid_index -= 1
@@ -225,7 +214,7 @@ def update_image2d_rss_method1(
         x_orig=x_hawaii_grid_index + 1,
         y_orig=y_hawaii_grid_index + 1,
         x_rect=wavelength_grid_pixel_rss.value,
-        y_rect=x_ifu_grid,
+        y_rect=y_ifu_grid,
         order=order,
         debugplot=0,
     )
@@ -236,7 +225,7 @@ def update_image2d_rss_method1(
         aij=aij_resample,
         bij=bij_resample,
         resampling=2,  # 2: flux preserving interpolation
-        naxis2out=naxis1_ifu.value,
+        naxis2out=naxis2_ifu.value,
     )
     if debug:
         fig, ax = plt.subplots(figsize=(6.4 * 2, 4.8))

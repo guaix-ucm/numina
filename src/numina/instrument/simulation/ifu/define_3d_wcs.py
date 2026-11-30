@@ -24,9 +24,9 @@ def define_3d_wcs(naxis1_ifu, naxis2_ifu, skycoord_center, spatial_scale, wv_lin
     Parameters
     ----------
     naxis1_ifu : `~astropy.units.Quantity`
-        NAXIS1 value of the WCS object (along slice).
+        NAXIS1 value of the WCS object (perpendicular to the slice).
     naxis2_ifu : `~astropy.units.Quantity`
-        NAXIS2 value of the WCS object (perpendicular to the slice).
+        NAXIS2 value of the WCS object (along the slice).
     skycoord_center : `~astropy.coordinates.sky_coordinate.SkyCoord`
         Coordinates at the center of the detector.
     spatial_scale : `~astropy.units.Quantity`

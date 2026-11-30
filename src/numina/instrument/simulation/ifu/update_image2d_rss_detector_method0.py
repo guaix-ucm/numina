@@ -15,11 +15,12 @@ from numina.array.distortion import fmap
 
 def update_image2d_rss_detector_method0(
     islice,
+    noversampling_slice_width,
     simulated_x_ifu_all,
     simulated_y_ifu_all,
     simulated_wave_all,
-    naxis1_ifu,
-    bins_x_ifu,
+    naxis2_ifu,
+    bins_y_ifu,
     bins_wave,
     bins_x_detector,
     bins_y_detector,
@@ -46,16 +47,22 @@ def update_image2d_rss_detector_method0(
     ----------
     islice : int
         Slice number.
+    noversampling_slice_width : int
+        Number of IFU pixels spanned by the width of each slice (along
+        NAXIS1 of the IFU). The offset of each photon with respect to
+        the slice centre (in IFU pixels) is added, with a scale of one
+        detector pixel per IFU pixel, to its location along the
+        dispersion direction.
     simulated_x_ifu_all : `~astropy.units.Quantity`
         Simulated X coordinates of the photons in the IFU.
     simulated_y_ifu_all : `~astropy.units.Quantity`
         Simulated Y coordinates of the photons in the IFU.
     simulated_wave_all : `~astropy.units.Quantity`
         Simulated wavelengths of the photons in the IFU.
-    naxis1_ifu : `~astropy.units.Quantity`
-        IFU NAXIS1 (along the slice)
-    bins_x_ifu : `~numpy.ndarray`
-        Bin edges in the naxis1_ifu direction
+    naxis2_ifu : `~astropy.units.Quantity`
+        IFU NAXIS2 (along the slice)
+    bins_y_ifu : `~numpy.ndarray`
+        Bin edges in the naxis2_ifu direction
         (along the slice).
     bins_wave : `~numpy.ndarray`
         Bin edges in the wavelength direction.
@@ -93,9 +100,9 @@ def update_image2d_rss_detector_method0(
             )
 
     # determine photons that pass through the considered slice
-    y_ifu_expected = 1.5 + 2 * islice
+    x_ifu_expected = 0.5 + noversampling_slice_width / 2 + noversampling_slice_width * islice
     if nphotons_all > 0:
-        condition = np.abs(simulated_y_ifu_all.value - y_ifu_expected) < 1
+        condition = np.abs(simulated_x_ifu_all.value - x_ifu_expected) < noversampling_slice_width / 2
         iok = np.where(condition)[0]
         nphotons_slice = len(iok)
     else:
@@ -106,15 +113,15 @@ def update_image2d_rss_detector_method0(
         # 1) spectroscopic 2D image with contiguous slices
         # ------------------------------------------------
         h, xedges, yedges = np.histogram2d(
-            x=simulated_x_ifu_all.value[iok],
+            x=simulated_y_ifu_all.value[iok],
             y=simulated_wave_all.value[iok]
-            + (simulated_y_ifu_all.value[iok] - y_ifu_expected) * wv_cdelt1.value
+            + (simulated_x_ifu_all.value[iok] - x_ifu_expected) * wv_cdelt1.value
             + extra_degradation_spectral_direction.value[iok] * wv_cdelt1.value,
-            bins=(bins_x_ifu.value, bins_wave.value),
+            bins=(bins_y_ifu.value, bins_wave.value),
         )
         # update the corresponding slice in the RSS image
-        j1 = islice * naxis1_ifu.value
-        j2 = j1 + naxis1_ifu.value
+        j1 = islice * naxis2_ifu.value
+        j2 = j1 + naxis2_ifu.value
         # note: np.histogram2d returns a float64 array because it is designed
         # to handle the general case where weights could be floats. To mantain
         # consistency and flexibility, it always returns float64, regardless
@@ -125,7 +132,6 @@ def update_image2d_rss_detector_method0(
         # 2) spectroscopic 2D image in the detector
         # -----------------------------------------
         # use models to predict location in Hawaii detector
-        # important: reverse here X <-> Y
         wavelength_unit = Unit(dict_ifu2detector["wavelength-unit"])
         dumdict = dict_ifu2detector["contents"][islice]
         order = dumdict["order"]
@@ -135,14 +141,14 @@ def update_image2d_rss_detector_method0(
             order=order,
             aij=aij,
             bij=bij,
-            x=simulated_x_ifu_all.value[iok],
+            x=simulated_y_ifu_all.value[iok],
             # important: use the wavelength unit employed to determine
             # the polynomial transformation
             y=simulated_wave_all.to(wavelength_unit).value[iok],
         )
         # disperse photons along the spectral direction according to their
-        # location within the slice in the vertical direction
-        x_hawaii += simulated_y_ifu_all[iok].value - y_ifu_expected
+        # location within the slice in the horizontal (X) direction
+        x_hawaii += simulated_x_ifu_all[iok].value - x_ifu_expected
         # include additional degradation in spectral resolution
         x_hawaii += extra_degradation_spectral_direction.value[iok]
         # compute 2D histogram

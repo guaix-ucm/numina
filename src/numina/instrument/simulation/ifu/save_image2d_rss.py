@@ -51,7 +51,7 @@ def save_image2d_rss(
         # ------------------------------------------------
         # 1) spectroscopic 2D image with contiguous slices
         # ------------------------------------------------
-        # ToDo: compute properly the parameters corresponding to the spatial axis
+        # TODO: compute properly the parameters corresponding to the spatial axis
         # Note that using: wcs2d = wcs3d.sub(axes=[0, 1])
         # selecting the 1D spectral and one of the 1D spatial info of the 3D WCS
         # does not work:
@@ -63,7 +63,7 @@ def save_image2d_rss(
         wcs2d.wcs.crpix = [wv_crpix1.value, 1]  # reference pixel coordinate
         wcs2d.wcs.crval = [wv_crval1.value, 0]  # world coordinate at reference pixel
         wcs2d.wcs.cdelt = [wv_cdelt1.value, 1]
-        wcs2d.wcs.ctype = ["WAVE", ""]  # ToDo: fix this
+        wcs2d.wcs.ctype = ["WAVE", ""]  # TODO: fix this
         wcs2d.wcs.cunit = [wv_cunit1, u.pix]
         outfile = f"{prefix_intermediate_fits}_rss_2D_method{method}.fits"
         if bitpix == 16:
