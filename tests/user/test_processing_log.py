@@ -7,7 +7,7 @@ import pytest
 
 from numina.core import BaseRecipe
 from numina.core.requirements import ObservationResultRequirement
-from numina.exceptions import RecipeError
+from numina.exceptions import RecipeError, ValidationError
 
 from tests.support.drpdef import make_drp
 
@@ -58,6 +58,8 @@ class DataErrorRecipe(BaseRecipe):
         super().__init__(version=1)
 
     def run(self, recipe_input):
+        if recipe_input.obresult.frames[0].filename == "image2.fits":
+            raise ValidationError("the headers of the image are incomplete")
         raise RecipeError("there is no light in the image")
 
 
@@ -88,6 +90,14 @@ def test_recipe_error(basedir):
     log = processing_log(basedir, 4)
     assert "ERROR - the recipe failed: there is no light in the image" in log
     assert "Traceback (most recent call last)" in log
+
+
+def test_validation_error_in_the_recipe(basedir):
+    """A ValidationError raised by the recipe, as a RecipeError"""
+    with pytest.raises(ValidationError, match="incomplete") as excinfo:
+        run_obs(make_config(basedir), {"id": 5, "mode": "dataerror", "instrument": "TEST1", "images": ["image2.fits"]})
+    assert excinfo.value.numina_logged
+    assert "ERROR - the recipe failed: the headers of the image are incomplete" in processing_log(basedir, 5)
 
 
 def test_error_of_the_recipe(basedir):

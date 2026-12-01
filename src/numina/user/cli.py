@@ -180,16 +180,12 @@ def main(args=None):
         try:
             # the value of the subcommand is the exit status
             return args.command(args, extra_args, config)
-        except ValidationError as error:
-            # Invalid inputs are an error of the user, not of the program
+        except (ValidationError, RecipeError) as error:
+            # Invalid inputs are an error of the user, not of the program, and
+            # a RecipeError says why the recipe can not process the data
             if args.debug:
                 raise
-            _logger.error("%s", error)
-            return 1
-        except RecipeError as error:
-            # The recipe can not process the data, the message says why
-            if args.debug:
-                raise
+            # Not again if the run of the recipe has logged it
             if not getattr(error, "numina_logged", False):
                 _logger.error("%s", error)
             return 1

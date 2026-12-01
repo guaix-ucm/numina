@@ -38,9 +38,9 @@ def test_validation_error_debug(invalid_run):
         main(["--disable-plugins", "-d", "run", "obsresult.yaml"])
 
 
-@pytest.fixture
-def recipe_error(monkeypatch):
-    error = RecipeError("there is no light in the image")
+@pytest.fixture(params=[RecipeError, ValidationError])
+def recipe_error(monkeypatch, request):
+    error = request.param("there is no light in the image")
 
     def mode_run(args, extra_args, config):
         raise error
@@ -66,5 +66,5 @@ def test_recipe_error_logged(recipe_error, capsys):
 
 def test_recipe_error_debug(recipe_error):
     """With --debug, the exception is raised"""
-    with pytest.raises(RecipeError, match="no light"):
+    with pytest.raises(type(recipe_error), match="no light"):
         main(["--disable-plugins", "-d", "run", "obsresult.yaml"])
