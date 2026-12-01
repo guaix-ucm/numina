@@ -64,7 +64,7 @@ def extract_simple_rss(arr, borders, axis=0, out=None):
     Raises
     ------
     ValueError
-        If ``axis`` is not 0 or 1, or ``borders`` is empty.
+        If ``axis`` is not 0 or 1, or ``borders`` is empty (there are no apertures).
     """
 
     # If arr is not in native byte order, the C-extension won't work
@@ -81,7 +81,7 @@ def extract_simple_rss(arr, borders, axis=0, out=None):
         raise ValueError("'axis' must be 0 or 1")
 
     if len(borders) == 0:
-        raise ValueError("'borders' must be greater than 0")
+        raise ValueError("there are no apertures to extract, 'borders' is empty")
 
     if out is None:
         out = numpy.zeros((borders[-1][0], arr3.shape[1]), dtype="float")
