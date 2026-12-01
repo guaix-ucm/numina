@@ -1,7 +1,7 @@
 import pytest
 
 import numina.user.clirun
-from numina.exceptions import ValidationError
+from numina.exceptions import RecipeError, ValidationError
 from numina.user.cli import main
 
 
@@ -35,4 +35,36 @@ def test_schema_validation_error(tmp_path, monkeypatch, capsys):
 def test_validation_error_debug(invalid_run):
     """With --debug, the exception is raised"""
     with pytest.raises(ValidationError, match="invalid raw images"):
+        main(["--disable-plugins", "-d", "run", "obsresult.yaml"])
+
+
+@pytest.fixture
+def recipe_error(monkeypatch):
+    error = RecipeError("there is no light in the image")
+
+    def mode_run(args, extra_args, config):
+        raise error
+
+    monkeypatch.setattr(numina.user.clirun, "mode_run_obsmode", mode_run)
+    return error
+
+
+def test_recipe_error(recipe_error, capsys):
+    """A recipe error is logged, without traceback"""
+    assert main(["--disable-plugins", "run", "obsresult.yaml"]) == 1
+    err = capsys.readouterr().err
+    assert err.count("there is no light in the image") == 1
+    assert "Traceback" not in err
+
+
+def test_recipe_error_logged(recipe_error, capsys):
+    """A recipe error already logged by the run of the recipe is not logged again"""
+    recipe_error.numina_logged = True
+    assert main(["--disable-plugins", "run", "obsresult.yaml"]) == 1
+    assert "there is no light in the image" not in capsys.readouterr().err
+
+
+def test_recipe_error_debug(recipe_error):
+    """With --debug, the exception is raised"""
+    with pytest.raises(RecipeError, match="no light"):
         main(["--disable-plugins", "-d", "run", "obsresult.yaml"])

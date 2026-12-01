@@ -23,7 +23,7 @@ import sys
 import yaml
 
 
-from numina.exceptions import ValidationError
+from numina.exceptions import RecipeError, ValidationError
 from numina import __version__
 from .xdgdirs import xdg_config_home
 from .logconf import LOGCONF
@@ -185,6 +185,13 @@ def main(args=None):
             if args.debug:
                 raise
             _logger.error("%s", error)
+            return 1
+        except RecipeError as error:
+            # The recipe can not process the data, the message says why
+            if args.debug:
+                raise
+            if not getattr(error, "numina_logged", False):
+                _logger.error("%s", error)
             return 1
 
 

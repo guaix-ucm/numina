@@ -7,6 +7,7 @@ import pytest
 
 from numina.core import BaseRecipe
 from numina.core.requirements import ObservationResultRequirement
+from numina.exceptions import RecipeError
 
 from tests.support.drpdef import make_drp
 
@@ -48,7 +49,26 @@ class PoolRecipe(BaseRecipe):
         return self.create_result()
 
 
-DRP_LOG = make_drp({"fail": "numina.core.utils.AlwaysFailRecipe", "pool": PoolRecipe, "warn": WarningRecipe})
+class DataErrorRecipe(BaseRecipe):
+    """Can not process its data"""
+
+    obresult = ObservationResultRequirement()
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(version=1)
+
+    def run(self, recipe_input):
+        raise RecipeError("there is no light in the image")
+
+
+DRP_LOG = make_drp(
+    {
+        "fail": "numina.core.utils.AlwaysFailRecipe",
+        "pool": PoolRecipe,
+        "warn": WarningRecipe,
+        "dataerror": DataErrorRecipe,
+    }
+)
 
 
 @pytest.fixture
@@ -58,6 +78,16 @@ def basedir(drpmocker, tmp_path, monkeypatch):
 
 def processing_log(basedir, obsid):
     return (basedir / f"obsid{obsid}_results" / "processing.log").read_text()
+
+
+def test_recipe_error(basedir):
+    """A RecipeError is logged with its message, marked as logged"""
+    with pytest.raises(RecipeError, match="there is no light in the image") as excinfo:
+        run_obs(make_config(basedir), {"id": 4, "mode": "dataerror", "instrument": "TEST1", "images": ["image1.fits"]})
+    assert excinfo.value.numina_logged
+    log = processing_log(basedir, 4)
+    assert "ERROR - the recipe failed: there is no light in the image" in log
+    assert "Traceback (most recent call last)" in log
 
 
 def test_error_of_the_recipe(basedir):

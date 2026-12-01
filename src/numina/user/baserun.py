@@ -395,7 +395,13 @@ def run_recipe_timed(task: ProcessingTask, recipe, rinput) -> ProcessingTask:
         task.state = 3
         # In the log of the reduction, the traceback only with DEBUG,
         # the console shows it when the error is raised
-        _logger.error("the recipe failed, %s: %s", type(error).__name__, error)
+        if isinstance(error, numina.exceptions.RecipeError):
+            # A problem of the data, explained in the message
+            _logger.error("the recipe failed: %s", error)
+            # The command line does not log it again
+            error.numina_logged = True
+        else:
+            _logger.error("the recipe failed, %s: %s", type(error).__name__, error)
         _logger.debug("traceback of the error of the recipe", exc_info=True)
         raise
     finally:
