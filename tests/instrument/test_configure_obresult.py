@@ -4,7 +4,9 @@ import astropy.io.fits as fits
 import pytest
 
 from numina.core import DataFrame, ObservationResult
+from numina.core.pipeline import PROFILE_PLACEHOLDER
 from numina.core.pipelineload import drp_load_data
+from numina.exceptions import ValidationError
 from numina.instrument.assembly import configure_obresult
 from numina.instrument.device import DeviceBase
 
@@ -35,10 +37,12 @@ def configured_with(monkeypatch):
     return images
 
 
-def obresult(date_obs=None, instrument="TEST1"):
+def obresult(date_obs=None, instrument="TEST1", insconf=None):
     ob = ObservationResult(instrument=instrument)
     if date_obs is not None:
         hdr = fits.Header({"INSTRUME": "TEST1", "DATE-OBS": date_obs})
+        if insconf is not None:
+            hdr["INSCONF"] = insconf
         ob.frames = [DataFrame(frame=fits.HDUList([fits.PrimaryHDU(header=hdr)]))]
     return ob
 
@@ -74,4 +78,14 @@ def test_configuration_without_frames(drp, configured_with):
 def test_configuration_other_instrument(drp):
     ob = obresult("2017-01-01T00:00:00", instrument="TEST2")
     with pytest.raises(ValueError, match="is for instrument 'TEST1', not 'TEST2'"):
+        configure_obresult(ob, drp)
+
+
+@pytest.mark.parametrize("profile", [None, TEST1_UUID])
+def test_configuration_placeholder(drp, profile):
+    """A frame with the placeholder as profile is rejected, also with the profile of the OB"""
+    ob = obresult("2017-01-01T00:00:00", insconf=PROFILE_PLACEHOLDER)
+    if profile is not None:
+        ob.profile = profile
+    with pytest.raises(ValidationError, match="the headers of the image are incomplete"):
         configure_obresult(ob, drp)

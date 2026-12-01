@@ -157,7 +157,8 @@ def configure_obresult(obsres, drp, comp_store=None) -> CG:
 
     The configuration is selected by drp.select_profile, with the profile
     of obsres, if it is a UUID, or with the first frame of obsres. It is
-    configured with the first frame of obsres. The configuration is
+    configured with the first frame of obsres, whose profile can not be the
+    placeholder, even if obsres has a profile. The configuration is
     stored in obsres.configuration, and its UUID in obsres.profile.
 
     Parameters
@@ -178,6 +179,8 @@ def configure_obresult(obsres, drp, comp_store=None) -> CG:
     ------
     ValueError
         If the configuration is not for the instrument of obsres
+    numina.exceptions.ValidationError
+        If the profile of the first frame is the placeholder
     """
     if comp_store is None:
         comp_store = load_paths_store([drp.profiles])
@@ -199,6 +202,8 @@ def configure_obresult(obsres, drp, comp_store=None) -> CG:
         _logger.debug("configuring instrument model with image from obsres")
         img = sample_frame.open()
         try:
+            # Also with a profile given by the user: the headers are incomplete
+            drp.check_profile_image(img)
             configuration.configure_with_image(img)
         finally:
             # Close the file only if it was opened here

@@ -17,6 +17,11 @@ import numina.core.query
 import numina.util.objimport
 import numina.util.parser
 import numina.datamodel
+from numina.exceptions import ValidationError
+
+#: The profile of an observing block without profile. In the headers of an image it
+#: is not a profile: the program that writes the headers leaves it when it fails.
+PROFILE_PLACEHOLDER = "00000000-0000-0000-0000-000000000000"
 
 
 class Pipeline:
@@ -269,7 +274,7 @@ class InstrumentDRP:
         logger.debug("calling default profile selector")
         # check configuration
         insconf = obresult.profile
-        if insconf != "default" and insconf != "00000000-0000-0000-0000-000000000000":
+        if insconf != "default" and insconf != PROFILE_PLACEHOLDER:
             # Using profile as a UUID
             key = insconf
             date_obs = None
@@ -292,12 +297,18 @@ class InstrumentDRP:
         return key, date_obs, keyname
 
     def select_profile_image(self, img):
-        """Select instrument profile based on FITS"""
+        """Select instrument profile based on FITS
+
+        Raises
+        ------
+        ValidationError
+            If the profile in the image is the placeholder, see `check_profile_image`.
+        """
 
         extr = self.datamodel.extractor_map["fits"]
 
         date_obs = extr.extract("observation_date", img)
-        key = extr.extract("insconf", img)
+        key = self.check_profile_image(img)
         if key is not None:
             keyname = "uuid"
         else:
@@ -305,6 +316,25 @@ class InstrumentDRP:
             keyname = "name"
 
         return key, date_obs, keyname
+
+    def check_profile_image(self, img):
+        """Return the profile in the headers of the image, `None` if it has none.
+
+        Raises
+        ------
+        ValidationError
+            If the profile is the placeholder `PROFILE_PLACEHOLDER`: the headers of the image are
+            incomplete, the user must fix them.
+        """
+        key = self.datamodel.extractor_map["fits"].extract("insconf", img)
+        if key == PROFILE_PLACEHOLDER:
+            name = img.filename() or "image"
+            msg = (
+                f"{name}: the instrument profile in the headers is the placeholder {key}, "
+                "the headers of the image are incomplete; fix them before reducing it"
+            )
+            raise ValidationError(msg)
+        return key
 
     def get_recipe_object(self, mode_name, pipeline_name="default"):
         """Build a recipe object from a given mode name"""

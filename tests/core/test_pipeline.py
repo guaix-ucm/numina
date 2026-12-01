@@ -144,6 +144,20 @@ def test_select_profile_image(drptest, keywords, expected):
     assert date_obs == datetime.datetime(2020, 1, 2, 3, 4, 5)
 
 
+def test_select_profile_image_placeholder(drptest):
+    """The placeholder in the headers is an error, the headers are incomplete"""
+    import astropy.io.fits as fits
+
+    from numina.core.pipeline import PROFILE_PLACEHOLDER
+    from numina.exceptions import ValidationError
+
+    hdu = fits.PrimaryHDU()
+    hdu.header["DATE-OBS"] = "2020-01-02T03:04:05"
+    hdu.header["INSCONF"] = PROFILE_PLACEHOLDER
+    with pytest.raises(ValidationError, match="image: the instrument profile in the headers is the placeholder"):
+        drptest.select_profile_image(fits.HDUList([hdu]))
+
+
 class Stored:
     def __init__(self, id, content):
         self.id = id
