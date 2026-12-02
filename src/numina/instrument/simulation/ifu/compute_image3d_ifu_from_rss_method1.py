@@ -14,6 +14,41 @@ import numpy as np
 from scipy.signal import convolve2d
 
 
+def check_spkernel(spkernel):
+    """
+    Check the kernel used for convolution in the spectral direction.
+
+    Parameters
+    ----------
+    spkernel : numpy.ndarray or None
+        Kernel to be checked. It must be None (no convolution) or a
+        numpy.ndarray with shape (1, N), where N is odd, and whose
+        elements add up to 1.
+
+    Raises
+    ------
+    ValueError
+        If the kernel is not None and it is not a numpy.ndarray with
+        shape (1, N), N is even, or the sum of its elements is not 1.
+
+    Notes
+    -----
+    The kernel is applied with ``scipy.signal.convolve2d`` using
+    ``mode="same"``, which does not normalize the kernel: a kernel whose
+    elements do not add up to 1 would scale the total flux. In addition,
+    with ``mode="same"`` an even-length kernel would shift the spectra
+    by half a pixel along the wavelength axis.
+    """
+    if spkernel is None:
+        return
+    if not isinstance(spkernel, np.ndarray) or spkernel.ndim != 2 or spkernel.shape[0] != 1:
+        raise ValueError(f"spkernel must be a numpy.ndarray with shape (1, N), got {spkernel!r}")
+    if spkernel.shape[1] % 2 == 0:
+        raise ValueError(f"spkernel must have an odd number of elements, got shape {spkernel.shape}")
+    if not np.isclose(np.sum(spkernel), 1.0):
+        raise ValueError(f"spkernel must be normalized (sum of elements must be 1.0), got sum={np.sum(spkernel)}")
+
+
 def compute_image3d_ifu_from_rss_method1(
     image2d_rss_method1,
     naxis1_detector,
@@ -42,8 +77,11 @@ def compute_image3d_ifu_from_rss_method1(
         Number of slices in the IFU image.
     noversampling_slice_width : int
         Oversampling factor in the slice width direction.
-    spkernel : numpy.ndarray, optional
+    spkernel : numpy.ndarray or None, optional
         The kernel to be used for convolution in the spectral direction.
+        It must have shape (1, N), with N odd, and its elements must add
+        up to 1 (see `check_spkernel`). If None (default) or with shape
+        (1, 1), no convolution is applied.
     logger : logging.Logger or None, optional
         Logger for logging messages. If None, a default logger will be used.
 
@@ -57,15 +95,14 @@ def compute_image3d_ifu_from_rss_method1(
 
     logger.debug("[green]* Computing image3d IFU from image2d RSS method 1[/green]")
 
-    # kernel in the spectral direction
-    # TODO: this is valid only for FRIDA
-    spkernel = np.array([[0.25, 0.50, 0.25]])
-    if spkernel is None:
+    # check the spectral kernel
+    logger.debug(f"{spkernel=}")
+    check_spkernel(spkernel)
+    if spkernel is None or spkernel.shape == (1, 1):
+        # no kernel, or identity kernel (a single element, which must be 1
+        # since the kernel is normalized)
         convolved_data = image2d_rss_method1
     else:
-        # check kernel is 1D
-        if spkernel.ndim != 2 or spkernel.shape[0] != 1:
-            raise ValueError("spkernel must be a 1D array with shape (1, N)")
         # convolve RSS image
         convolved_data = convolve2d(image2d_rss_method1, spkernel, boundary="fill", fillvalue=0, mode="same")
 

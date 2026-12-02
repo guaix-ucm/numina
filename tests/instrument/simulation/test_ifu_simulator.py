@@ -173,13 +173,15 @@ def run_ifu_simulator(
     nslices=NSLICES,
     noversampling_slice_width=NOVERSAMPLING_SLICE_WIDTH,
     naxis2_detector=NAXIS2_DETECTOR,
+    spkernel=None,
 ):
     """Run the full IFU simulator on the small synthetic instrument.
 
     The output FITS files are stored in tmp_path / f"ncores{ncores}".
     The slice layout can be modified through nslices and
-    noversampling_slice_width (the IFU size is kept fixed), and the
-    detector size in the spatial direction through naxis2_detector.
+    noversampling_slice_width (the IFU size is kept fixed), the
+    detector size in the spatial direction through naxis2_detector,
+    and the spectral kernel employed in method 1 through spkernel.
     """
     output_dir = tmp_path / f"ncores{ncores}"
     output_dir.mkdir()
@@ -210,6 +212,7 @@ def run_ifu_simulator(
         bias=0 * u.adu,
         rnoise=0 * u.adu,
         spectral_blurring_pixel=1.0 * u.pix,
+        spkernel=spkernel,
         bitpix_detector=-32,
         faux_dict={"model_ifu2detector": str(model_fname)},
         rng=np.random.default_rng(seed),
@@ -386,3 +389,37 @@ def test_ifu_simulator_non_square_detector(tmp_path, naxis2_detector):
     # a small fraction of photons leave the RSS image through the spectral edges
     # (spectral blurring and location of the photons within the slice width)
     assert np.sum(fits.getdata(output_dir / "test_rss_2D_method0.fits")) > 0.98 * nphotons
+
+
+@pytest.mark.parametrize(
+    "spkernel, match",
+    [
+        (np.array([0.25, 0.50, 0.25]), "shape"),  # 1D array instead of (1, N)
+        (np.array([[0.5, 0.5]]), "odd number"),  # even number of elements
+        (np.array([[1.0, 1.0, 1.0]]), "normalized"),  # sum != 1
+    ],
+)
+def test_ifu_simulator_invalid_spkernel(tmp_path, spkernel, match):
+    """An invalid spkernel is rejected before generating any output"""
+    with pytest.raises(ValueError, match=match):
+        run_ifu_simulator(tmp_path, ncores=1, spkernel=spkernel)
+    assert list((tmp_path / "ncores1").iterdir()) == []
+
+
+def test_ifu_simulator_spkernel(tmp_path):
+    """A normalized spkernel blurs the method 1 3D cube without changing its total flux"""
+    (tmp_path / "none").mkdir()
+    (tmp_path / "kernel").mkdir()
+    dir_none = run_ifu_simulator(tmp_path / "none", ncores=1)
+    dir_kernel = run_ifu_simulator(tmp_path / "kernel", ncores=1, spkernel=np.array([[0.25, 0.50, 0.25]]))
+    # the spectral kernel is only applied when computing the 3D cube with method 1
+    for fname in ["test_rss_2D_method0.fits", "test_rss_2D_method1.fits"]:
+        np.testing.assert_allclose(
+            fits.getdata(dir_none / fname), fits.getdata(dir_kernel / fname), rtol=1e-6, atol=1e-6, err_msg=fname
+        )
+    cube_none = fits.getdata(dir_none / "test_ifu_3D_method1.fits")
+    cube_kernel = fits.getdata(dir_kernel / "test_ifu_3D_method1.fits")
+    assert not np.allclose(cube_none, cube_kernel)
+    # flux is lost only at the borders of the spectral range (zero padding)
+    edge_flux = np.sum(cube_none[[0, -1], :, :])
+    assert abs(np.sum(cube_kernel) - np.sum(cube_none)) <= 0.25 * edge_flux + 1e-3

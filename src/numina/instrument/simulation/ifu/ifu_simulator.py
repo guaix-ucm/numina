@@ -67,6 +67,7 @@ from .define_3d_wcs import get_wvparam_from_wcs3d
 from .define_3d_wcs import wcs_to_header_using_cd_keywords
 from .display_skycalc import display_skycalc
 from .compute_image2d_rss_from_detector_method1 import compute_image2d_rss_from_detector_method1
+from .compute_image3d_ifu_from_rss_method1 import check_spkernel
 from .compute_image3d_ifu_from_rss_method1 import compute_image3d_ifu_from_rss_method1
 from .generate_image2d_method0_ifu import generate_image2d_method0_ifu
 from .generate_geometry_for_scene_block import generate_geometry_for_scene_block
@@ -181,6 +182,7 @@ def ifu_simulator(
     bias,
     rnoise,
     spectral_blurring_pixel,
+    spkernel,
     bitpix_detector,
     faux_dict,
     rng,
@@ -258,6 +260,11 @@ def ifu_simulator(
     spectral_blurring_pixel : `~astropy.units.Quantity`
         Spectral blurring (in pixels) to be introduced when generating
         the initial RSS image from the original 3D data cube.
+    spkernel : numpy.ndarray or None
+        The kernel to be used for convolution in the spectral direction
+        when computing the image3d IFU from the image2d RSS using method 1.
+        It must have shape (1, N), with N odd, and its elements must add
+        up to 1. If None, or with shape (1, 1), no convolution is applied.
     bitpix_detector : int
         BITPIX value for the detector image. Supported values are:
         - 16: unsigned short integer (0 to 65535)
@@ -338,6 +345,11 @@ def ifu_simulator(
                 logger.warning(f"[cyan]WARNING: ncores={ncores} exceeds number of slices ({nslices})[/cyan]")
                 ncores = nslices
             logger.info(f"os.cpu_count() returned {cpu_count}, using ncores={ncores} for parallel computation")
+
+    # Check spkernel before starting the simulation (it is used only at the end,
+    # when computing the image3d IFU from the image2d RSS using method 1)
+    logger.debug(f"{spkernel=}")
+    check_spkernel(spkernel)
 
     if plots:
         # Display SKYCALC predictions for sky radiance and transmission
@@ -796,6 +808,7 @@ def ifu_simulator(
         naxis2_ifu=naxis2_ifu,
         nslices=nslices,
         noversampling_slice_width=noversampling_slice_width,
+        spkernel=spkernel,
         logger=logger,
     )
 
