@@ -17,9 +17,10 @@ produce corrupted pixel values that change randomly between runs — the classic
 signature of a race condition.
 
 The solution: private arrays + final reduction:
-The pattern applied in both worker functions (here and in
-compute_image2d_rss_from_detector_method1) is identical:
-1. Each worker allocates its own private output arrays (local_rss, local_det)
+The pattern applied in the worker function for method 0 (here) is the
+following (see compute_image2d_rss_from_detector_method1 for the variant
+employed in method 1):
+1. Each worker allocates its own private output arrays (local_rss, local_detector)
    initialised to zero, works on them independently, and returns them.
 2. Pool.map distributes the slice tasks across physical CPU cores using
    separate processes. Since each process has its own memory space,
@@ -29,14 +30,12 @@ compute_image2d_rss_from_detector_method1) is identical:
    local arrays into the final output arrays with +=.
    This step is single-threaded and therefore always safe.
 
-The remaining performance bottleneck is the serialisation overhead
-of passing large NumPy arrays to each worker on every call.
-The proposed optimisation is to use the initializer argument of Pool
-to load the large read-only input arrays into each worker process once
-at startup, so that only the slice index needs to be passed per task.
-This reduces both serialisation time and memory pressure, and is
-the most promising avenue for closing the gap between parallel and
-sequential execution times.
+To avoid the serialisation overhead of passing large NumPy arrays to
+each worker on every call, the initializer argument of Pool
+(_worker_init_method0) loads the large read-only input arrays into each
+worker process once at startup, so that only the slice index is passed
+per task (_worker_method0). This reduces both serialisation time and
+memory pressure.
 
 The timing results show that this workload is memory-bound rather
 than compute-bound. Each slice computation is fast enough that
@@ -75,6 +74,7 @@ from .generate_image3d_method0_ifu import generate_image3d_method0_ifu
 from .generate_spectrum_for_scene_block import generate_spectrum_for_scene_block
 from .load_atmosphere_transmission_curve import load_atmosphere_transmission_curve
 from .raise_valueerror import raise_ValueError
+from .save_image2d_detector_method0 import image2d_detector_as_saved
 from .save_image2d_detector_method0 import save_image2d_detector_method0
 from .save_image2d_rss import save_image2d_rss
 from .set_wavelength_unit_and_range import set_wavelength_unit_and_range
@@ -195,12 +195,18 @@ def ifu_simulator(
     subtitle=None,
     plots=False,
     output_dir=".",
+    gain=1.0 * u.electron / u.adu,
 ):
     """IFU simulator.
 
     This function does not return any value. The main output of this function
     is a set of FITS files with intermediate results, which are stored in
     the output directory defined by the user.
+
+    The white image, the 3D data cube and the RSS image computed with
+    method 0 contain numbers of photons (each detected photon producing
+    one electron). The detector image, and the RSS image and 3D data cube
+    derived from it with method 1, are given in ADU (see 'gain').
 
     Parameters
     ----------
@@ -245,7 +251,9 @@ def ifu_simulator(
     flatpix2pix : str
         String indicating whether a pixel-to-pixel flatfield is
         applied or not. Two possible values:
-        - 'default': use default flatfield defined in 'faux_dict'
+        - 'default': multiply the detector image by the relative
+          pixel-to-pixel response stored in the default flatfield
+          defined in 'faux_dict'
         - 'none': do not apply flatfield
     atmosphere_transmission : str
         String indicating whether the atmosphere transmission of
@@ -269,6 +277,9 @@ def ifu_simulator(
         BITPIX value for the detector image. Supported values are:
         - 16: unsigned short integer (0 to 65535)
         - -32: 32-bit floating point
+        The RSS image and 3D data cube computed with method 1 are
+        derived from the detector image as saved with this BITPIX value
+        (i.e., clipped to [0, 65535] and rounded when BITPIX=16).
     faux_dict : Python dictionary
         File names of auxiliary files:
         - skycalc: table with SKYCALC Sky Model Calculator predictions
@@ -300,6 +311,11 @@ def ifu_simulator(
         If True, plot intermediate results.
     output_dir : str or `~pathlib.Path`, optional
         Output directory to store results.
+    gain : `~astropy.units.Quantity`, optional
+        Detector gain, in electron / ADU. It must be positive. The
+        number of electrons in each detector pixel is divided by this
+        value, after applying the flatfield and before adding the bias
+        and the readout noise. Default is 1 electron / ADU.
     """
 
     if logger is None:
@@ -317,6 +333,14 @@ def ifu_simulator(
     # Check bitpix_detector value
     if bitpix_detector not in [16, -32]:
         raise ValueError(f"Unsupported BITPIX value: {bitpix_detector}. Supported values are 16 and -32.")
+
+    # Check gain: a positive Quantity in electron / ADU
+    if (
+        not isinstance(gain, Quantity)
+        or not gain.unit.is_equivalent(u.electron / u.adu)
+        or gain.to_value(u.electron / u.adu) <= 0
+    ):
+        raise_ValueError(f"Invalid {gain=}. The gain must be a positive Quantity in electron / adu.")
 
     # Check output_dir is a valid directory
     if not os.path.isdir(output_dir):
@@ -370,6 +394,14 @@ def ifu_simulator(
         raise_ValueError(
             f"Unexpected slice layout: {nslices=} * {noversampling_slice_width=} != naxis1_ifu={naxis1_ifu.value}"
         )
+
+    # Check that the spectral axis of the data cube (NAXIS3 in the WCS) has the
+    # same number of pixels as the spectral direction of the detector (NAXIS1):
+    # the wavelength sampling of the detector, RSS and data cubes is the one
+    # defined in wcs3d
+    naxis3_ifu = wcs3d.array_shape[0]
+    if naxis3_ifu != naxis1_detector.value:
+        raise_ValueError(f"Unexpected NAXIS3 of the data cube: {naxis3_ifu} != naxis1_detector={naxis1_detector.value}")
 
     # Wavelength limits
     wv_cunit1, wv_crpix1, wv_crval1, wv_cdelt1 = get_wvparam_from_wcs3d(wcs3d)
@@ -556,7 +588,11 @@ def ifu_simulator(
         logger.debug("Filtering photons within IFU field of view and spectral range...")
         logger.debug(f"Initial number of simulated photons: {nphotons_all:>{textwidth_nphotons_number}}")
         cond1 = simulated_x_ifu_all >= min_x_ifu
-        cond2 = simulated_x_ifu_all <= max_x_ifu
+        # strict inequality: each slice spans a half-open interval along X
+        # (see update_image2d_rss_detector_method0), so that photons located
+        # exactly at the right border of the IFU would not be assigned to any
+        # slice; they are removed here from all the simulated images
+        cond2 = simulated_x_ifu_all < max_x_ifu
         cond3 = simulated_y_ifu_all >= min_y_ifu
         cond4 = simulated_y_ifu_all <= max_y_ifu
         cond5 = simulated_wave_all >= wmin
@@ -739,12 +775,18 @@ def ifu_simulator(
         naxis2_flatpix2pix *= u.pix
         if (naxis1_flatpix2pix != naxis1_detector) or (naxis2_flatpix2pix != naxis2_detector):
             raise_ValueError(f"Unexpected flatpix2pix shape: naxis1={naxis1_flatpix2pix}, naxis2={naxis2_flatpix2pix}")
-        logger.debug(f"Applying flatpix2pix: {os.path.basename(infile)} to detector image")
+        logger.debug(f"Multiplying detector image by flatpix2pix: {os.path.basename(infile)}")
         logger.debug(f"- minimum flatpix2pix value: {np.min(image2d_flatpix2pix):.6f}")
         logger.debug(f"- maximum flatpix2pix value: {np.max(image2d_flatpix2pix):.6f}")
-        image2d_detector_method0 /= image2d_flatpix2pix
+        # the flatfield contains the relative response of each pixel: the
+        # recorded signal is the incoming signal times this response
+        image2d_detector_method0 *= image2d_flatpix2pix
     else:
         logger.debug("Skipping applying flatpix2pix")
+
+    # Convert detector image from electrons to ADU
+    logger.debug(f"Applying {gain=} to detector image")
+    image2d_detector_method0 /= gain.to_value(u.electron / u.adu)
 
     # Apply bias to detector image
     if bias.value > 0:
@@ -762,6 +804,14 @@ def ifu_simulator(
     else:
         logger.debug("Skipping adding Gaussian readout noise")
 
+    # Detector image with the values and data type employed to save it
+    # (clipped and rounded when bitpix_detector=16). This is also the image
+    # employed below to compute the RSS image with method 1, so that the
+    # result is the same as when processing the saved FITS file.
+    image2d_detector_method0 = image2d_detector_as_saved(
+        image2d_detector_method0, bitpix=bitpix_detector, logger=logger
+    )
+
     save_image2d_detector_method0(
         header_keys,
         image2d_detector_method0=image2d_detector_method0,
@@ -775,7 +825,7 @@ def ifu_simulator(
     # Compute image2d RSS from image in detector, method1
     # ---------------------------------------------------
     image2d_rss_method1 = compute_image2d_rss_from_detector_method1(
-        image2d_detector_method0=image2d_detector_method0,
+        image2d_detector_method0=image2d_detector_method0.astype(np.float64),
         naxis1_detector=naxis1_detector,
         naxis2_ifu=naxis2_ifu,
         nslices=nslices,

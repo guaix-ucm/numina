@@ -14,10 +14,68 @@ import numpy as np
 from pathlib import Path
 
 
+def image2d_detector_as_saved(image2d_detector_method0, bitpix, logger=None):
+    """Return the detector image with the values and data type to be saved.
+
+    The input array is not modified.
+
+    Parameters
+    ----------
+    image2d_detector_method0 : `~numpy.ndarray`
+        2D array containing the detector image.
+    bitpix : int
+        BITPIX value for the FITS file. Supported values are:
+        - 16: unsigned short integer; the values are clipped to the
+          interval [0, 65535] and rounded to the nearest integer
+        - -32: 32-bit floating point
+    logger : `~logging.Logger`, optional
+        Logger for logging messages. If None, the root logger is used.
+
+    Returns
+    -------
+    image2d_detector_saved : `~numpy.ndarray`
+        New 2D array with the values to be saved in the FITS file, with
+        data type `numpy.uint16` (BITPIX=16) or `numpy.float32`
+        (BITPIX=-32).
+
+    Raises
+    ------
+    ValueError
+        If bitpix is not 16 or -32.
+    """
+
+    if logger is None:
+        logger = logging.getLogger(__name__)
+
+    if bitpix == 16:
+        # avoid negative values
+        if image2d_detector_method0.min() < 0:
+            logger.warning(
+                "Negative values found in the detector image but BITPIX=16 does not support negative values."
+            )
+            logger.warning("Negative values will be set to 0.")
+        # avoid overflow
+        if image2d_detector_method0.max() > 65535:
+            logger.warning("The maximum value in the detector image is greater than 65535.")
+            logger.warning("Values greater than 65535 will be set to 65535 to avoid overflow.")
+        # clip (np.clip returns a new array), round to integer and convert to unsigned short
+        image2d_detector_saved = np.round(np.clip(image2d_detector_method0, 0, 65535)).astype(np.uint16)
+    elif bitpix == -32:
+        # astype returns a new array
+        image2d_detector_saved = image2d_detector_method0.astype(np.float32)
+    else:
+        raise ValueError(f"Unsupported BITPIX value: {bitpix}. Supported values are 16 and -32.")
+
+    return image2d_detector_saved
+
+
 def save_image2d_detector_method0(
     header_keys, image2d_detector_method0, prefix_intermediate_fits, bitpix, logger=None, output_dir="."
 ):
-    """Save the two 2D images: RSS and detector.
+    """Save the detector image.
+
+    The values and data type of the saved image are those returned by
+    `image2d_detector_as_saved`. The input array is not modified.
 
     Parameters
     ----------
@@ -29,8 +87,8 @@ def save_image2d_detector_method0(
     prefix_intermediate_fits : str
         Prefix for output intermediate FITS files. If the length of
         this string is 0, no output is generated.
-    bitpix : int, optional
-        BITPIX value for the FITS file.
+    bitpix : int
+        BITPIX value for the FITS file. Supported values are 16 and -32.
     logger : `~logging.Logger`, optional
         Logger for logging messages. If None, the root logger is used.
     output_dir : str or `~pathlib.Path`, optional
@@ -44,25 +102,7 @@ def save_image2d_detector_method0(
         # --------------------------------------
         # spectroscopic 2D image in the detector
         # --------------------------------------
-        if bitpix == 16:
-            # avoid negative values
-            if image2d_detector_method0.min() < 0:
-                logger.warning(
-                    "Negative values found in the detector image but BITPIX=16 does not support negative values."
-                )
-                logger.warning("Negative values will be set to 0.")
-                image2d_detector_method0[image2d_detector_method0 < 0] = 0
-            # avoid overflow
-            if image2d_detector_method0.max() > 65535:
-                logger.warning("The maximum value in the detector image is greater than 65535.")
-                logger.warning("Values greater than 65535 will be set to 65535 to avoid overflow.")
-            image2d_detector_method0[image2d_detector_method0 > 65535] = 65535
-            # round to integer and save as BITPIX=16 (unsigned short)
-            hdu = fits.PrimaryHDU(np.round(image2d_detector_method0).astype(np.uint16))
-        elif bitpix == -32:
-            hdu = fits.PrimaryHDU(image2d_detector_method0.astype(np.float32))
-        else:
-            raise ValueError(f"Unsupported BITPIX value: {bitpix}. Supported values are 16 and -32.")
+        hdu = fits.PrimaryHDU(image2d_detector_as_saved(image2d_detector_method0, bitpix=bitpix, logger=logger))
         pos0 = len(hdu.header) - 1
         hdu.header.update(header_keys)
         hdu.header.insert(pos0, ("COMMENT", "FITS (Flexible Image Transport System) format is defined in 'Astronomy"))

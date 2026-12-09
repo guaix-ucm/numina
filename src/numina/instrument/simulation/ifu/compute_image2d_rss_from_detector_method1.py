@@ -10,11 +10,18 @@
 
 See notes in ifu_simulator.py about parallelisation.
 In this function, the same approach is used as in ifu_simulator.py:
+the initializer argument of Pool (_worker_init_method1) loads the large
+read-only input arrays into each worker process once at startup, so that
+only the slice index is passed per task (_worker_method1). Each worker
+returns the rectified RSS image of its slice, which the main process
+inserts into the rows of the final RSS image corresponding to that slice
+(the slices do not overlap, so no accumulation is needed).
 """
 
 import logging
 from multiprocessing import Pool
 import numpy as np
+from rich.console import Console
 import time
 
 from numina.instrument.simulation.ifu.define_3d_wcs import get_wvparam_from_wcs3d
@@ -116,6 +123,9 @@ def compute_image2d_rss_from_detector_method1(
     if logger is None:
         logger = logging.getLogger(__name__)
     logger_level_in_use = logger.getEffectiveLevel()
+
+    if console is None:
+        console = Console()
 
     logger.debug("[green]* Computing image2d RSS (method 1)[/green]")
 

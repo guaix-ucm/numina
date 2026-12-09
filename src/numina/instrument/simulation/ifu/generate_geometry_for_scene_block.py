@@ -282,9 +282,11 @@ def generate_geometry_for_scene_block(
             )
             covariance = np.diag([std_x.value**2, std_y.value**2])
             rotated_covariance = np.dot(rotation_matrix.T, np.dot(covariance, rotation_matrix))
-            # simulate X, Y values
-            simulated_xy_ifu = rng.multivariate_normal(mean=[x_center, y_center], cov=rotated_covariance, size=nphotons)
-            # compensate for instrument position angle
+            # simulate X, Y offsets with respect to the source center
+            simulated_xy_ifu = rng.multivariate_normal(mean=[0.0, 0.0], cov=rotated_covariance, size=nphotons)
+            # compensate for instrument position angle (the rotation is applied
+            # to the offsets, i.e., around the source center; the center itself
+            # already includes the instrument position angle through the WCS)
             simulated_x_ifu = (
                 simulated_xy_ifu[:, 0] * np.cos(instrument_pa).value
                 + simulated_xy_ifu[:, 1] * np.sin(instrument_pa).value
@@ -293,6 +295,9 @@ def generate_geometry_for_scene_block(
                 -simulated_xy_ifu[:, 0] * np.sin(instrument_pa).value
                 + simulated_xy_ifu[:, 1] * np.cos(instrument_pa).value
             )
+            # shift source center
+            simulated_x_ifu += x_center
+            simulated_y_ifu += y_center
         elif geometry_type == "from-FITS-image":
             mandatory_keys = ["filename", "diagonal_fov_arcsec", "background_to_subtract"]
             for key in mandatory_keys:

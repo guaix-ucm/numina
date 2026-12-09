@@ -11,6 +11,9 @@ from astropy.io import fits
 from astropy.units import Quantity
 from rich.console import Console
 
+from numina.instrument.simulation.ifu.compute_image2d_rss_from_detector_method1 import (
+    compute_image2d_rss_from_detector_method1,
+)
 from numina.instrument.simulation.ifu.define_3d_wcs import define_3d_wcs
 from numina.instrument.simulation.ifu.generate_geometry_for_scene_block import generate_geometry_for_scene_block
 from numina.instrument.simulation.ifu.ifu_simulator import _worker_init_method0, _worker_method0, ifu_simulator
@@ -147,13 +150,16 @@ render: true
 """
 
 
-def synthetic_wcs3d():
-    """3D WCS of the small synthetic IFU (0.1 arcsec/pix, wavelength in m)."""
+def synthetic_wcs3d(naxis1_wavecal=NAXIS1_DETECTOR):
+    """3D WCS of the small synthetic IFU (0.1 arcsec/pix, wavelength in m).
+
+    The number of pixels along the spectral axis (NAXIS3) is naxis1_wavecal.
+    """
     wv_lincal = LinearWaveCal(
         crpix1_wavecal=WV_CRPIX1,
         crval1_wavecal=WV_CRVAL1,
         cdelt1_wavecal=WV_CDELT1,
-        naxis1_wavecal=NAXIS1_DETECTOR * u.pix,
+        naxis1_wavecal=naxis1_wavecal * u.pix,
         default_wavelength_unit=u.m,
     )
     return define_3d_wcs(
@@ -174,6 +180,12 @@ def run_ifu_simulator(
     noversampling_slice_width=NOVERSAMPLING_SLICE_WIDTH,
     naxis2_detector=NAXIS2_DETECTOR,
     spkernel=None,
+    flatpix2pix_data=None,
+    scene=SCENE_FLATFIELD,
+    gain=1.0 * u.electron / u.adu,
+    wcs3d=None,
+    bitpix_detector=-32,
+    rnoise=0 * u.adu,
 ):
     """Run the full IFU simulator on the small synthetic instrument.
 
@@ -182,18 +194,36 @@ def run_ifu_simulator(
     noversampling_slice_width (the IFU size is kept fixed), the
     detector size in the spatial direction through naxis2_detector,
     and the spectral kernel employed in method 1 through spkernel.
+    If flatpix2pix_data is not None, this array is saved as the
+    pixel-to-pixel flatfield and applied with flatpix2pix='default'.
+    The YAML scene to be simulated is given by the string scene, and
+    the detector gain by gain. If wcs3d is None, the WCS returned by
+    synthetic_wcs3d() is employed. The BITPIX of the detector image and
+    the readout noise are given by bitpix_detector and rnoise.
     """
+    if wcs3d is None:
+        wcs3d = synthetic_wcs3d()
+
     output_dir = tmp_path / f"ncores{ncores}"
     output_dir.mkdir()
 
-    scene_fname = tmp_path / "scene_flatfield.yaml"
-    scene_fname.write_text(SCENE_FLATFIELD)
+    scene_fname = tmp_path / "scene.yaml"
+    scene_fname.write_text(scene)
 
     model_fname = tmp_path / "model_ifu2detector.json"
     model_fname.write_text(json.dumps(synthetic_ifu2detector(NSLICES, NAXIS2_IFU, WV_CRPIX1, WV_CRVAL1, WV_CDELT1)))
+    faux_dict = {"model_ifu2detector": str(model_fname)}
+
+    if flatpix2pix_data is None:
+        flatpix2pix = "none"
+    else:
+        flatpix2pix = "default"
+        flatpix2pix_fname = tmp_path / "flatpix2pix.fits"
+        fits.PrimaryHDU(flatpix2pix_data).writeto(flatpix2pix_fname)
+        faux_dict["flatpix2pix"] = str(flatpix2pix_fname)
 
     ifu_simulator(
-        wcs3d=synthetic_wcs3d(),
+        wcs3d=wcs3d,
         header_keys=fits.Header(),
         naxis1_detector=Quantity(value=NAXIS1_DETECTOR, unit=u.pix, dtype=int),
         naxis2_detector=Quantity(value=naxis2_detector, unit=u.pix, dtype=int),
@@ -207,14 +237,14 @@ def run_ifu_simulator(
         instrument_pa=0 * u.deg,
         airmass=1.0,
         parallactic_angle=0 * u.deg,
-        flatpix2pix="none",
+        flatpix2pix=flatpix2pix,
         atmosphere_transmission="none",
         bias=0 * u.adu,
-        rnoise=0 * u.adu,
+        rnoise=rnoise,
         spectral_blurring_pixel=1.0 * u.pix,
         spkernel=spkernel,
-        bitpix_detector=-32,
-        faux_dict={"model_ifu2detector": str(model_fname)},
+        bitpix_detector=bitpix_detector,
+        faux_dict=faux_dict,
         rng=np.random.default_rng(seed),
         ncores=ncores,
         prefix_intermediate_fits="test",
@@ -222,6 +252,7 @@ def run_ifu_simulator(
         console=Console(quiet=True),
         plots=False,
         output_dir=output_dir,
+        gain=gain,
     )
     return output_dir
 
@@ -423,3 +454,210 @@ def test_ifu_simulator_spkernel(tmp_path):
     # flux is lost only at the borders of the spectral range (zero padding)
     edge_flux = np.sum(cube_none[[0, -1], :, :])
     assert abs(np.sum(cube_kernel) - np.sum(cube_none)) <= 0.25 * edge_flux + 1e-3
+
+
+def test_ifu_simulator_flatpix2pix(tmp_path):
+    """The detector image is multiplied by the pixel-to-pixel response"""
+    flatpix2pix_data = np.ones((NAXIS2_DETECTOR, NAXIS1_DETECTOR), dtype=np.float32)
+    flatpix2pix_data[:, : NAXIS1_DETECTOR // 2] = 2.0
+    flatpix2pix_data[NAXIS2_DETECTOR // 2 :, NAXIS1_DETECTOR // 2 :] = 0.5
+    (tmp_path / "none").mkdir()
+    (tmp_path / "flat").mkdir()
+    dir_none = run_ifu_simulator(tmp_path / "none", ncores=1)
+    dir_flat = run_ifu_simulator(tmp_path / "flat", ncores=1, flatpix2pix_data=flatpix2pix_data)
+    detector_none = fits.getdata(dir_none / "test_detector_2D_method0.fits")
+    detector_flat = fits.getdata(dir_flat / "test_detector_2D_method0.fits")
+    # avoid a trivial comparison of empty images in the regions with response != 1
+    assert np.sum(detector_none[flatpix2pix_data == 2.0]) > 0
+    assert np.sum(detector_none[flatpix2pix_data == 0.5]) > 0
+    # the flatfield is not random: same photons in both runs (rnoise = 0)
+    np.testing.assert_allclose(detector_flat, detector_none * flatpix2pix_data, rtol=1e-6)
+    # the RSS image computed with method 0 does not include the flatfield
+    np.testing.assert_array_equal(
+        fits.getdata(dir_flat / "test_rss_2D_method0.fits"), fits.getdata(dir_none / "test_rss_2D_method0.fits")
+    )
+
+
+def test_photons_on_slice_borders():
+    """Photons located exactly on the left border of a slice are assigned to that slice"""
+    nphotons_per_border = 500
+    inputs = synthetic_method0_inputs()
+    # left border of each slice (the first one is the left border of the IFU)
+    x_borders = 0.5 + NOVERSAMPLING_SLICE_WIDTH * np.arange(NSLICES)
+    nphotons = nphotons_per_border * NSLICES
+    simulated_x_ifu = np.repeat(x_borders, nphotons_per_border) * u.pix
+    rng = np.random.default_rng(13579)
+    simulated_y_ifu = rng.uniform(0.5, NAXIS2_IFU + 0.5, size=nphotons) * u.pix
+    # central half of the spectral range: the offset of the photons with respect
+    # to the slice center does not push any photon outside the RSS image
+    wmin = inputs["bins_wave"][0]
+    wmax = inputs["bins_wave"][-1]
+    delta_wave = wmax - wmin
+    simulated_wave = (
+        rng.uniform((wmin + delta_wave / 4).value, (wmax - delta_wave / 4).value, size=nphotons) * wmin.unit
+    )
+
+    image2d_rss = np.zeros((NAXIS2_IFU * NSLICES, NAXIS1_DETECTOR), dtype=int)
+    image2d_detector = np.zeros((NAXIS2_DETECTOR, NAXIS1_DETECTOR))
+    for islice in range(NSLICES):
+        update_image2d_rss_detector_method0(
+            islice=islice,
+            noversampling_slice_width=NOVERSAMPLING_SLICE_WIDTH,
+            simulated_x_ifu_all=simulated_x_ifu,
+            simulated_y_ifu_all=simulated_y_ifu,
+            simulated_wave_all=simulated_wave,
+            naxis2_ifu=inputs["naxis2_ifu"],
+            bins_y_ifu=inputs["bins_y_ifu"],
+            bins_wave=inputs["bins_wave"],
+            bins_x_detector=inputs["bins_x_detector"],
+            bins_y_detector=inputs["bins_y_detector"],
+            wv_cdelt1=inputs["wv_cdelt1"],
+            extra_degradation_spectral_direction=np.zeros(nphotons) * u.pix,
+            dict_ifu2detector=inputs["dict_ifu2detector"],
+            image2d_rss_method0=image2d_rss,
+            image2d_detector_method0=image2d_detector,
+        )
+
+    # every photon is counted once, in the slice that starts at its X coordinate
+    assert np.sum(image2d_rss) == nphotons
+    assert np.sum(image2d_detector) == nphotons
+    for islice in range(NSLICES):
+        i1 = islice * NAXIS2_IFU
+        i2 = i1 + NAXIS2_IFU
+        assert np.sum(image2d_rss[i1:i2, :]) == nphotons_per_border
+
+
+SCENE_POINT_LIKE_CENTER = """\
+scene_block_name: point-like source at the IFU center
+spectrum:
+  type: constant-flux
+geometry:
+  type: point-like
+  ra_deg: 0.0
+  dec_deg: 0.0
+nphotons: 5000
+wavelength_sampling: random
+apply_atmosphere_transmission: false
+apply_seeing: false
+render: true
+"""
+
+
+def test_ifu_simulator_point_like_on_slice_border(tmp_path):
+    """A point-like source at the IFU center, on the border between two slices, is not lost.
+
+    With an even number of slices, the center of the IFU (X = 0.5 + NAXIS1 / 2)
+    is the border between slices NSLICES/2 - 1 and NSLICES/2 (0-based). Without
+    seeing, all the photons fall exactly on that border.
+    """
+    nphotons = 5000  # number of photons in SCENE_POINT_LIKE_CENTER
+    assert NSLICES % 2 == 0
+    output_dir = run_ifu_simulator(tmp_path, ncores=1, scene=SCENE_POINT_LIKE_CENTER)
+    cube = fits.getdata(output_dir / "test_ifu_3D_method0.fits")
+    rss = fits.getdata(output_dir / "test_rss_2D_method0.fits")
+    detector = fits.getdata(output_dir / "test_detector_2D_method0.fits")
+    assert np.sum(cube) == nphotons
+    # in the data cube, the photons are in the first IFU column of the slice on the right
+    islice = NSLICES // 2
+    assert np.sum(cube[:, :, islice * NOVERSAMPLING_SLICE_WIDTH]) == nphotons
+    # the same slice receives the photons in the RSS image; a small fraction of
+    # photons leave the RSS image through the spectral edges (spectral blurring
+    # and location of the photons within the slice width)
+    i1 = islice * NAXIS2_IFU
+    i2 = i1 + NAXIS2_IFU
+    assert np.sum(rss[i1:i2, :]) == np.sum(rss)
+    assert np.sum(rss) > 0.95 * nphotons
+    assert np.sum(detector) > 0.95 * nphotons
+
+
+def test_ifu_simulator_gain(tmp_path):
+    """The gain converts the detector image (and the method 1 images) from electrons to ADU"""
+    (tmp_path / "gain1").mkdir()
+    (tmp_path / "gain2").mkdir()
+    dir_gain1 = run_ifu_simulator(tmp_path / "gain1", ncores=1)
+    dir_gain2 = run_ifu_simulator(tmp_path / "gain2", ncores=1, gain=2.0 * u.electron / u.adu)
+    # images computed with method 0 in the IFU and RSS: number of photons
+    for fname in ["test_ifu_3D_method0.fits", "test_rss_2D_method0.fits"]:
+        np.testing.assert_array_equal(fits.getdata(dir_gain2 / fname), fits.getdata(dir_gain1 / fname), err_msg=fname)
+    # detector image and images derived from it: ADU (bias = 0 and rnoise = 0)
+    assert np.sum(fits.getdata(dir_gain1 / "test_detector_2D_method0.fits")) > 0
+    for fname in ["test_detector_2D_method0.fits", "test_rss_2D_method1.fits", "test_ifu_3D_method1.fits"]:
+        np.testing.assert_allclose(
+            fits.getdata(dir_gain2 / fname),
+            fits.getdata(dir_gain1 / fname) / 2,
+            rtol=1e-6,
+            atol=1e-6,
+            err_msg=fname,
+        )
+
+
+@pytest.mark.parametrize(
+    "gain",
+    [
+        0.0 * u.electron / u.adu,  # not positive
+        -2.0 * u.electron / u.adu,  # not positive
+        2.0,  # not a Quantity
+        2.0 * u.adu,  # wrong unit
+    ],
+)
+def test_ifu_simulator_invalid_gain(tmp_path, gain):
+    """An invalid gain is rejected before generating any output"""
+    with pytest.raises(ValueError, match="gain"):
+        run_ifu_simulator(tmp_path, ncores=1, gain=gain)
+    assert list((tmp_path / "ncores1").iterdir()) == []
+
+
+def test_ifu_simulator_naxis3_different_from_naxis1_detector(tmp_path):
+    """The spectral axis of the data cube must have NAXIS1 of the detector pixels"""
+    wcs3d = synthetic_wcs3d(naxis1_wavecal=NAXIS1_DETECTOR + 1)
+    with pytest.raises(ValueError, match="Unexpected NAXIS3"):
+        run_ifu_simulator(tmp_path, ncores=1, wcs3d=wcs3d)
+    assert list((tmp_path / "ncores1").iterdir()) == []
+
+
+def test_ifu_simulator_method1_from_saved_detector(tmp_path):
+    """Method 1 uses the detector image as saved (clipped to [0, 65535] and rounded for BITPIX=16)"""
+    output_dir = run_ifu_simulator(tmp_path, ncores=1, bitpix_detector=16, rnoise=3.0 * u.adu)
+    detector = fits.getdata(output_dir / "test_detector_2D_method0.fits")
+    assert detector.dtype == np.uint16
+    # many pixels without photons become negative with the readout noise
+    # (clipped to 0), and the rest of the pixels are rounded to integers
+    assert np.sum(detector == 0) > 0.1 * detector.size
+    # RSS image computed with method 1 from the saved detector image
+    image2d_rss_method1 = compute_image2d_rss_from_detector_method1(
+        image2d_detector_method0=detector.astype(np.float64),
+        naxis1_detector=Quantity(value=NAXIS1_DETECTOR, unit=u.pix, dtype=int),
+        naxis2_ifu=Quantity(value=NAXIS2_IFU, unit=u.pix, dtype=int),
+        nslices=NSLICES,
+        dict_ifu2detector=synthetic_ifu2detector(NSLICES, NAXIS2_IFU, WV_CRPIX1, WV_CRVAL1, WV_CDELT1),
+        wcs3d=synthetic_wcs3d(),
+        ncores=1,
+        logger=logging.getLogger(__name__),
+        console=Console(quiet=True),
+    )
+    np.testing.assert_allclose(
+        fits.getdata(output_dir / "test_rss_2D_method1.fits"), image2d_rss_method1, rtol=1e-6, atol=1e-4
+    )
+
+
+def test_compute_image2d_rss_from_detector_method1_without_console(caplog, capsys):
+    """With console=None, the progress dots are printed with a default console.
+
+    The progress dots are only displayed in the sequential path (ncores=1)
+    when the logging level is above DEBUG.
+    """
+    logger = logging.getLogger(f"{__name__}.method1")
+    with caplog.at_level(logging.INFO, logger=logger.name):
+        image2d_rss_method1 = compute_image2d_rss_from_detector_method1(
+            image2d_detector_method0=np.ones((NAXIS2_DETECTOR, NAXIS1_DETECTOR)),
+            naxis1_detector=Quantity(value=NAXIS1_DETECTOR, unit=u.pix, dtype=int),
+            naxis2_ifu=Quantity(value=NAXIS2_IFU, unit=u.pix, dtype=int),
+            nslices=NSLICES,
+            dict_ifu2detector=synthetic_ifu2detector(NSLICES, NAXIS2_IFU, WV_CRPIX1, WV_CRVAL1, WV_CDELT1),
+            wcs3d=synthetic_wcs3d(),
+            ncores=1,
+            logger=logger,
+        )
+    assert image2d_rss_method1.shape == (NAXIS2_IFU * NSLICES, NAXIS1_DETECTOR)
+    assert np.sum(image2d_rss_method1) > 0
+    assert "." * NSLICES in capsys.readouterr().out

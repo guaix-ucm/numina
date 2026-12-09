@@ -37,6 +37,14 @@ def update_image2d_rss_detector_method0(
     - image2d_detector_method0
     with the photons observed through the slice 'islice'.
 
+    A photon is observed through the slice 'islice' (0-based) when its
+    X coordinate in the IFU lies in the half-open interval
+    [0.5 + islice * w, 0.5 + (islice + 1) * w), where
+    w = noversampling_slice_width. A photon located exactly on the
+    border between two slices is therefore assigned to the slice on its
+    right, following the same convention as the bins of the 3D data cube
+    computed with method 0.
+
     Note that both arrays are generated simultaneously in
     order to make use of the same value of
     'extra_degradation_spectral_direction'.
@@ -99,10 +107,15 @@ def update_image2d_rss_detector_method0(
                 "must have the same length."
             )
 
-    # determine photons that pass through the considered slice
+    # determine photons that pass through the considered slice: half-open
+    # interval [x_ifu_lower, x_ifu_upper), as in np.histogramdd, so that a
+    # photon on the border between two slices is not lost
+    x_ifu_lower = 0.5 + noversampling_slice_width * islice
+    x_ifu_upper = x_ifu_lower + noversampling_slice_width
+    # center of the slice (reference for the offset in the dispersion direction)
     x_ifu_expected = 0.5 + noversampling_slice_width / 2 + noversampling_slice_width * islice
     if nphotons_all > 0:
-        condition = np.abs(simulated_x_ifu_all.value - x_ifu_expected) < noversampling_slice_width / 2
+        condition = (simulated_x_ifu_all.value >= x_ifu_lower) & (simulated_x_ifu_all.value < x_ifu_upper)
         iok = np.where(condition)[0]
         nphotons_slice = len(iok)
     else:
