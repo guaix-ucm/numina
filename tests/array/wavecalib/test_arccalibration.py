@@ -8,6 +8,7 @@
 #
 
 import numpy as np
+import pytest
 from numpy.polynomial import polynomial
 
 from numina.array.wavecalib.arccalibration import gen_triplets_master
@@ -505,3 +506,38 @@ def test__execute_simple_case(ldebug=False, lplot=False):
 if __name__ == "__main__":
     # test__execute_notebook_example(ldebug=True, lplot=True)
     test__execute_simple_case(ldebug=True, lplot=False)
+
+
+def _funcost_direct(cdelt1, crval1, itriplet, cdelt1_layers, crval1_layers, nsum):
+    """The cost function as computed before _funcost_layers: a direct search in each layer"""
+    funcost = np.zeros(len(itriplet))
+    for k in range(len(itriplet)):
+        dist_to_layers = []
+        for i in range(len(cdelt1_layers)):
+            if i != itriplet[k]:
+                if len(cdelt1_layers[i]) > 0:
+                    dist2 = (cdelt1[k] - cdelt1_layers[i]) ** 2 + (crval1[k] - crval1_layers[i]) ** 2
+                    dist_to_layers.append(dist2.min())
+                else:
+                    dist_to_layers.append(np.inf)
+        funcost[k] = np.sort(dist_to_layers)[:nsum].sum()
+    return funcost
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_funcost_layers(seed):
+    """The same cost as the direct search, with empty layers and in chunks"""
+    from numina.array.wavecalib.arccalibration import _funcost_layers
+
+    rng = np.random.default_rng(seed)
+    nlayers = int(rng.integers(3, 30))
+    sizes = rng.integers(0, 40, nlayers)
+    sizes[0] = 0
+    itriplet = np.repeat(np.arange(nlayers), sizes)
+    cdelt1, crval1 = rng.random(itriplet.size), rng.random(itriplet.size)
+    cdelt1_layers = [cdelt1[itriplet == i] for i in range(nlayers)]
+    crval1_layers = [crval1[itriplet == i] for i in range(nlayers)]
+    nsum = max(1, round(0.5 * nlayers))
+    expected = _funcost_direct(cdelt1, crval1, itriplet, cdelt1_layers, crval1_layers, nsum)
+    result = _funcost_layers(cdelt1, crval1, itriplet, cdelt1_layers, crval1_layers, nsum, chunk=17)
+    assert np.array_equal(result, expected)

@@ -17,6 +17,7 @@ import logging
 import numpy as np
 import os
 from numpy.polynomial import Polynomial
+from scipy.spatial import cKDTree
 from scipy.special import comb
 
 from ..display.iofunctions import readc
@@ -433,6 +434,62 @@ def gen_triplets_master(wv_master, geometry=None, debugplot=0):
     return ntriplets_master, ratios_master_sorted, triplets_master_sorted_list
 
 
+def _funcost_layers(cdelt1, crval1, itriplet, cdelt1_layers, crval1_layers, nsum, chunk=20000):
+    """Cost function of each potential solution of arccalibration_direct
+
+    For each solution (cdelt1[k], crval1[k]) of the arc triplet itriplet[k],
+    the squared distance to the nearest solution of every other layer (arc
+    triplet), or infinity when that layer has no solutions; the cost is the
+    sum of the nsum smallest values.
+
+    The nearest solution of each layer is found with a KD-tree, and its
+    squared distance is computed with the same expression as the direct
+    search over the layer, so the cost is the same.
+
+    Parameters
+    ----------
+    cdelt1, crval1 : numpy.ndarray
+        Normalized CDELT1 and CRVAL1 of all the potential solutions.
+    itriplet : numpy.ndarray
+        Arc triplet (layer) of each solution.
+    cdelt1_layers, crval1_layers : list of numpy.ndarray
+        Normalized CDELT1 and CRVAL1 of the solutions of each layer.
+    nsum : int
+        Number of distances to sum, at most the number of layers minus 1.
+    chunk : int
+        Number of solutions processed at once, to limit the memory.
+
+    Returns
+    -------
+    funcost : numpy.ndarray
+        Cost function of each solution.
+    """
+    nsolutions = len(itriplet)
+    nlayers = len(cdelt1_layers)
+    trees = [
+        cKDTree(np.column_stack((x1, y1))) if len(x1) > 0 else None for x1, y1 in zip(cdelt1_layers, crval1_layers)
+    ]
+    funcost = np.zeros(nsolutions)
+    for start in range(0, nsolutions, chunk):
+        stop = min(start + chunk, nsolutions)
+        x0 = cdelt1[start:stop]
+        y0 = crval1[start:stop]
+        points = np.column_stack((x0, y0))
+        dist_to_layers = np.full((stop - start, nlayers), np.inf)
+        for i, tree in enumerate(trees):
+            if tree is not None:
+                _, nearest = tree.query(points)
+                x1 = cdelt1_layers[i][nearest]
+                y1 = crval1_layers[i][nearest]
+                dist_to_layers[:, i] = (x0 - x1) ** 2 + (y0 - y1) ** 2
+        # the layer of the solution itself is not used: as an infinite
+        # distance it goes after the nsum smallest values
+        dist_to_layers[np.arange(stop - start), itriplet[start:stop]] = np.inf
+        dist_to_layers.sort(axis=1)
+        funcost[start:stop] = dist_to_layers[:, :nsum].sum(axis=1)
+    return funcost
+
+
 def generate_table_wvfeatures(list_of_wvfeatures):
     nlines_arc = len(list_of_wvfeatures)
     table_wvfeatures = Table(
@@ -727,12 +784,14 @@ def arccalibration_direct(
     # solutions are those for which the initial and the final
     # wavelengths for the arc are restricted to a predefined wavelength
     # interval.
-    crval1_search = np.array([])
-    cdelt1_search = np.array([])
-    error_crval1_search = np.array([])
-    error_cdelt1_search = np.array([])
-    itriplet_search = np.array([], dtype=int)
+    crval1_parts = []
+    cdelt1_parts = []
+    error_crval1_parts = []
+    error_cdelt1_parts = []
+    itriplet_parts = []
     clabel_search = []
+    # the three line indices of each triplet of the master table
+    triplets_master_array = np.array(triplets_master_sorted_list, dtype=int).reshape(-1, 3)
 
     ntriplets_arc = nlines_arc - 2
     if abs(debugplot) >= 10:
@@ -743,14 +802,8 @@ def arccalibration_direct(
 
     # Loop in all the arc line triplets. Note that only triplets built
     # from consecutive arc lines are considered.
-    table_triplets_arc = Table(
-        names=["i", "ratio_arc_min", "ratio_arc", "ratio_arc_max", "j_loc_min", "j_loc_max"],
-        dtype=[int, float, float, float, int, int],
-    )
-    # format for i is integer
-    table_triplets_arc["ratio_arc_min"].info.format = "1.4f"
-    table_triplets_arc["ratio_arc"].info.format = "1.4f"
-    table_triplets_arc["ratio_arc_max"].info.format = "1.4f"
+    # rows of the table of arc triplets, only displayed with debugplot >= 10
+    rows_triplets_arc = []
     for i in range(ntriplets_arc):
         i1, i2, i3 = i, i + 1, i + 2
 
@@ -773,33 +826,50 @@ def arccalibration_direct(
         if j_loc_max > ntriplets_master:
             j_loc_max = ntriplets_master
 
-        table_triplets_arc.add_row([i, ratio_arc_min, ratio_arc, ratio_arc_max, j_loc_min, j_loc_max])
+        if abs(debugplot) >= 10:
+            rows_triplets_arc.append((i, ratio_arc_min, ratio_arc, ratio_arc_max, j_loc_min, j_loc_max))
 
         # each triplet from the master list provides a potential
-        # solution for CRVAL1 and CDELT1
-        for j_loc in range(j_loc_min, j_loc_max):
-            j1, j2, j3 = triplets_master_sorted_list[j_loc]
-            # initial solutions for CDELT1, CRVAL1 and CRMAX1
-            cdelt1_temp = (wv_master[j3] - wv_master[j1]) / dist13
-            crval1_temp = wv_master[j2] - (xpos_arc[i2] - crpix1) * cdelt1_temp
-            crmin1_temp = crval1_temp + float(1 - crpix1) * cdelt1_temp
-            # crmax1_temp = crval1_temp + float(naxis1_arc-crpix1)*cdelt1_temp
-            # check that CRMIN1 and CRMAX1 are within the valid limits
-            if wv_ini_search <= crmin1_temp <= wv_end_search and cdelt1_temp <= cdelt1_max:
-                # Compute errors
-                error_crval1_temp = (
-                    cdelt1_temp * error_xpos_arc * np.sqrt(1 + 2 * ((xpos_arc[i2] - crpix1) ** 2) / (dist13**2))
-                )
-                error_cdelt1_temp = np.sqrt(2) * cdelt1_temp * error_xpos_arc / dist13
-                # Store values and errors
-                crval1_search = np.append(crval1_search, [crval1_temp])
-                cdelt1_search = np.append(cdelt1_search, [cdelt1_temp])
-                error_crval1_search = np.append(error_crval1_search, [error_crval1_temp])
-                error_cdelt1_search = np.append(error_cdelt1_search, [error_cdelt1_temp])
-                # Store additional information about the triplets
-                itriplet_search = np.append(itriplet_search, [i])
-                clabel_search.append((j1, j2, j3))
+        # solution for CRVAL1 and CDELT1 (computed for all of them at
+        # once, with the same operations as one by one)
+        j_loc = np.arange(j_loc_min, j_loc_max)
+        j1 = triplets_master_array[j_loc, 0]
+        j2 = triplets_master_array[j_loc, 1]
+        j3 = triplets_master_array[j_loc, 2]
+        # initial solutions for CDELT1, CRVAL1 and CRMAX1
+        cdelt1_temp = (wv_master[j3] - wv_master[j1]) / dist13
+        crval1_temp = wv_master[j2] - (xpos_arc[i2] - crpix1) * cdelt1_temp
+        crmin1_temp = crval1_temp + float(1 - crpix1) * cdelt1_temp
+        # crmax1_temp = crval1_temp + float(naxis1_arc-crpix1)*cdelt1_temp
+        # check that CRMIN1 and CRMAX1 are within the valid limits
+        valid = (wv_ini_search <= crmin1_temp) & (crmin1_temp <= wv_end_search) & (cdelt1_temp <= cdelt1_max)
+        cdelt1_temp = cdelt1_temp[valid]
+        # Compute errors
+        error_crval1_temp = cdelt1_temp * error_xpos_arc * np.sqrt(1 + 2 * ((xpos_arc[i2] - crpix1) ** 2) / (dist13**2))
+        error_cdelt1_temp = np.sqrt(2) * cdelt1_temp * error_xpos_arc / dist13
+        # Store values and errors
+        crval1_parts.append(crval1_temp[valid])
+        cdelt1_parts.append(cdelt1_temp)
+        error_crval1_parts.append(error_crval1_temp)
+        error_cdelt1_parts.append(error_cdelt1_temp)
+        # Store additional information about the triplets
+        itriplet_parts.append(np.full(cdelt1_temp.size, i, dtype=int))
+        clabel_search.extend(triplets_master_sorted_list[j] for j in j_loc[valid])
+    crval1_search = np.concatenate(crval1_parts) if crval1_parts else np.array([])
+    cdelt1_search = np.concatenate(cdelt1_parts) if cdelt1_parts else np.array([])
+    error_crval1_search = np.concatenate(error_crval1_parts) if error_crval1_parts else np.array([])
+    error_cdelt1_search = np.concatenate(error_cdelt1_parts) if error_cdelt1_parts else np.array([])
+    itriplet_search = np.concatenate(itriplet_parts) if itriplet_parts else np.array([], dtype=int)
     if abs(debugplot) >= 10:
+        table_triplets_arc = Table(
+            rows=rows_triplets_arc,
+            names=["i", "ratio_arc_min", "ratio_arc", "ratio_arc_max", "j_loc_min", "j_loc_max"],
+            dtype=[int, float, float, float, int, int],
+        )
+        # format for i is integer
+        table_triplets_arc["ratio_arc_min"].info.format = "1.4f"
+        table_triplets_arc["ratio_arc"].info.format = "1.4f"
+        table_triplets_arc["ratio_arc_max"].info.format = "1.4f"
         logger.info(table_triplets_arc)
 
     # normalize the values of CDELT1 and CRVAL1 to the interval [0,1]
@@ -976,23 +1046,14 @@ def arccalibration_direct(
     # closest solutions, and obtain the sum of distances considering
     # only a fraction of them (after sorting them in ascending order).
     ntriplets_for_sum = max(1, int(round(frac_triplets_for_sum * float(ntriplets_arc))))
-    funcost_search = np.zeros(len(itriplet_search))
-    for k in range(len(itriplet_search)):
-        itriplet_local = itriplet_search[k]
-        x0 = cdelt1_search_norm[k]
-        y0 = crval1_search_norm[k]
-        dist_to_layers = np.array([])
-        for i in range(ntriplets_arc):
-            if i != itriplet_local:
-                if ntriplets_layered_list[i] > 0:
-                    x1 = cdelt1_layered_list[i]
-                    y1 = crval1_layered_list[i]
-                    dist2 = (x0 - x1) ** 2 + (y0 - y1) ** 2
-                    dist_to_layers = np.append(dist_to_layers, [min(dist2)])
-                else:
-                    dist_to_layers = np.append(dist_to_layers, [np.inf])
-        dist_to_layers.sort()  # in-place sort
-        funcost_search[k] = dist_to_layers[range(ntriplets_for_sum)].sum()
+    funcost_search = _funcost_layers(
+        cdelt1_search_norm,
+        crval1_search_norm,
+        itriplet_search,
+        cdelt1_layered_list,
+        crval1_layered_list,
+        ntriplets_for_sum,
+    )
 
     # normalize the cost function
     funcost_min = min(funcost_search)
