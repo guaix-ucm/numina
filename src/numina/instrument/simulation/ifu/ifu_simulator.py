@@ -67,6 +67,7 @@ from .define_3d_wcs import wcs_to_header_using_cd_keywords
 from .display_skycalc import display_skycalc
 from .compute_image2d_rss_from_detector_method1 import compute_image2d_rss_from_detector_method1
 from .compute_image3d_ifu_from_rss_method1 import check_spkernel
+from .compute_expected_image3d_ifu import compute_expected_image3d_ifu
 from .compute_image3d_ifu_from_rss_method1 import compute_image3d_ifu_from_rss_method1
 from .generate_image2d_method0_ifu import generate_image2d_method0_ifu
 from .generate_geometry_for_scene_block import generate_geometry_for_scene_block
@@ -196,6 +197,7 @@ def ifu_simulator(
     plots=False,
     output_dir=".",
     gain=1.0 * u.electron / u.adu,
+    expected_ifu_3D="no",
 ):
     """IFU simulator.
 
@@ -316,6 +318,18 @@ def ifu_simulator(
         number of electrons in each detector pixel is divided by this
         value, after applying the flatfield and before adding the bias
         and the readout noise. Default is 1 electron / ADU.
+    expected_ifu_3D : str, optional
+        Computation of the expected (noise-free) 3D data cube, i.e.,
+        the expected number of photons in each voxel of the 3D data
+        cube computed with method 0, obtained directly from the scene
+        file without simulating photons (see
+        `compute_expected_image3d_ifu`). It is saved (BITPIX=-32) in
+        the file '*_ifu_3D_expected.fits'. Valid values are:
+        - 'no': do not compute it (default)
+        - 'yes': compute it in addition to the simulated images (which
+          do not change, since this computation does not employ the
+          random number generator)
+        - 'only': compute it and stop, without simulating photons
     """
 
     if logger is None:
@@ -329,6 +343,10 @@ def ifu_simulator(
         logger.debug(" ")
         for item in faux_dict:
             logger.debug(f"- Required file for item {item}: {faux_dict[item]}")
+
+    # Check expected_ifu_3D value
+    if expected_ifu_3D not in ["no", "yes", "only"]:
+        raise_ValueError(f"Invalid {expected_ifu_3D=}. Valid values are 'no', 'yes' and 'only'.")
 
     # Check bitpix_detector value
     if bitpix_detector not in [16, -32]:
@@ -418,6 +436,47 @@ def ifu_simulator(
         faux_dict=faux_dict,
         logger=logger,
     )
+
+    # Expected (noise-free) 3D data cube, computed from the probability
+    # distributions defined in the scene file (the random number generator
+    # is not employed, so that the simulated images do not change)
+    if expected_ifu_3D in ["yes", "only"]:
+        logger.info("[green]* Computing the expected (noise-free) image3d IFU[/green]")
+        image3d_ifu_expected = compute_expected_image3d_ifu(
+            wcs3d=wcs3d,
+            nslices=nslices,
+            scene_fname=scene_fname,
+            flux_factor=flux_factor,
+            seeing_fwhm_arcsec=seeing_fwhm_arcsec,
+            seeing_psf=seeing_psf,
+            instrument_pa=instrument_pa,
+            airmass=airmass,
+            parallactic_angle=parallactic_angle,
+            atmosphere_transmission=atmosphere_transmission,
+            faux_dict=faux_dict,
+            logger=logger,
+        )
+        logger.info(f"Expected number of photons in the data cube: {np.sum(image3d_ifu_expected):.2f}")
+        # Save FITS file if prefix is provided
+        if len(prefix_intermediate_fits) > 0:
+            hdu = fits.PrimaryHDU(image3d_ifu_expected.astype(np.float32))
+            pos0 = len(hdu.header) - 1
+            hdu.header.extend(wcs_to_header_using_cd_keywords(wcs3d), update=True)
+            hdu.header.update(header_keys)
+            hdu.header.insert(
+                pos0, ("COMMENT", "FITS (Flexible Image Transport System) format is defined in 'Astronomy")
+            )
+            hdu.header.insert(
+                pos0 + 1, ("COMMENT", "and Astrophysics', volume 376, page 359; bibcode: 2001A&A...376..359H")
+            )
+            hdul = fits.HDUList([hdu])
+            outfile = f"{prefix_intermediate_fits}_ifu_3D_expected.fits"
+            logger.info(f"Saving file: {outfile} (BITPIX=-32)")
+            hdul.writeto(f"{Path(output_dir) / outfile}", overwrite=True)
+        if expected_ifu_3D == "only":
+            logger.info(f"Skipping the simulation of photons ({expected_ifu_3D=})")
+            return
+        logger.info("[green]* Simulating photons[/green]")
 
     nphotons_all = 0
     simulated_wave_all = None

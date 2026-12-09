@@ -186,6 +186,7 @@ def run_ifu_simulator(
     wcs3d=None,
     bitpix_detector=-32,
     rnoise=0 * u.adu,
+    expected_ifu_3D="no",
 ):
     """Run the full IFU simulator on the small synthetic instrument.
 
@@ -199,7 +200,8 @@ def run_ifu_simulator(
     The YAML scene to be simulated is given by the string scene, and
     the detector gain by gain. If wcs3d is None, the WCS returned by
     synthetic_wcs3d() is employed. The BITPIX of the detector image and
-    the readout noise are given by bitpix_detector and rnoise.
+    the readout noise are given by bitpix_detector and rnoise, and the
+    computation of the expected data cube by expected_ifu_3D.
     """
     if wcs3d is None:
         wcs3d = synthetic_wcs3d()
@@ -253,6 +255,7 @@ def run_ifu_simulator(
         plots=False,
         output_dir=output_dir,
         gain=gain,
+        expected_ifu_3D=expected_ifu_3D,
     )
     return output_dir
 
@@ -661,3 +664,38 @@ def test_compute_image2d_rss_from_detector_method1_without_console(caplog, capsy
     assert image2d_rss_method1.shape == (NAXIS2_IFU * NSLICES, NAXIS1_DETECTOR)
     assert np.sum(image2d_rss_method1) > 0
     assert "." * NSLICES in capsys.readouterr().out
+
+
+def test_ifu_simulator_expected_ifu_3D(tmp_path):
+    """The expected (noise-free) data cube is saved without modifying the simulated images"""
+    for mode in ["no", "yes", "only"]:
+        (tmp_path / mode).mkdir()
+    dir_no = run_ifu_simulator(tmp_path / "no", ncores=1)
+    dir_yes = run_ifu_simulator(tmp_path / "yes", ncores=1, expected_ifu_3D="yes")
+    dir_only = run_ifu_simulator(tmp_path / "only", ncores=1, expected_ifu_3D="only")
+    files_no = sorted(f.name for f in dir_no.glob("*.fits"))
+    assert sorted(f.name for f in dir_yes.glob("*.fits")) == sorted(files_no + ["test_ifu_3D_expected.fits"])
+    assert [f.name for f in dir_only.glob("*.fits")] == ["test_ifu_3D_expected.fits"]
+    # the simulated images do not change (the random number generator is not employed)
+    for fname in files_no:
+        np.testing.assert_array_equal(fits.getdata(dir_yes / fname), fits.getdata(dir_no / fname), err_msg=fname)
+    # expected data cube: BITPIX=-32 and the same WCS as the data cube computed with method 0
+    with fits.open(dir_only / "test_ifu_3D_expected.fits") as hdul:
+        header = hdul[0].header
+        expected = hdul[0].data
+    assert header["BITPIX"] == -32
+    header_method0 = fits.getheader(dir_no / "test_ifu_3D_method0.fits")
+    wcs_keys = [key for key in header_method0 if key.startswith(("NAXIS", "CTYPE", "CUNIT", "CRPIX", "CRVAL", "CD"))]
+    assert len(wcs_keys) > 15
+    for key in wcs_keys:
+        assert header[key] == header_method0[key], key
+    # uniform distribution of the 20000 photons of the flatfield scene (no atmosphere, no seeing)
+    np.testing.assert_allclose(expected, 20000 / expected.size, rtol=1e-6)
+    np.testing.assert_array_equal(fits.getdata(dir_yes / "test_ifu_3D_expected.fits"), expected)
+
+
+def test_ifu_simulator_invalid_expected_ifu_3D(tmp_path):
+    """An invalid expected_ifu_3D is rejected before generating any output"""
+    with pytest.raises(ValueError, match="expected_ifu_3D"):
+        run_ifu_simulator(tmp_path, ncores=1, expected_ifu_3D="maybe")
+    assert list((tmp_path / "ncores1").iterdir()) == []
