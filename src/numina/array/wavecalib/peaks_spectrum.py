@@ -7,6 +7,7 @@
 # License-Filename: LICENSE.txt
 #
 
+import functools
 import logging
 
 import warnings
@@ -864,42 +865,50 @@ def find_peaks_spectrum(sx, nwinwidth, threshold=0, debugplot=0):
         raise ValueError(f"sx.shape[0]={sx_shape[0]} < nwinwidth={nwinwidth}, sx.shape={sx_shape}")
 
     npix = sx_shape[0]
+    # Only the first pixel of a run of equal values can start a peak,
+    # and the signal must increase strictly when entering the run.
+    # The conditions are written so that a comparison involving NaN
+    # (always False) rejects the candidate. The search below visits these
+    # candidates in order instead of every pixel.
+    candidates = np.flatnonzero((sx[1:] > threshold) & (sx[:-1] < sx[1:])) + 1
+    # number of pairs of consecutive pixels (j, j + 1), with j < k, where
+    # the signal is not non-decreasing (not_up) or not non-increasing
+    # (not_down): the flanks are checked with two subtractions (pairwise
+    # comparisons instead of np.diff, which would wrap around for unsigned
+    # integer arrays)
+    not_up = np.concatenate(([0], np.cumsum(~(sx[:-1] <= sx[1:]))))
+    not_down = np.concatenate(([0], np.cumsum(~(sx[:-1] >= sx[1:]))))
     i = nmed
-    while i < npix - nmed:
-        # Only the first pixel of a run of equal values can start a peak,
-        # and the signal must increase strictly when entering the run.
-        # The conditions are written so that a comparison involving NaN
-        # (always False) rejects the candidate.
-        if sx[i] > threshold and sx[i - 1] < sx[i]:
-            # last pixel of the run of values equal to sx[i]
-            p2 = i
-            while p2 + 1 < npix and sx[p2 + 1] == sx[i]:
-                p2 += 1
-            # the right flank [p2, p2 + nmed] must lie within the array
-            peak_ok = p2 + nmed < npix
-            if peak_ok:
-                # strict decrease when leaving the run, non-decreasing
-                # left flank and non-increasing right flank (pairwise
-                # comparisons instead of np.diff, which would wrap around
-                # for unsigned integer arrays)
-                left = sx[i - nmed : i + 1]
-                right = sx[p2 : p2 + nmed + 1]
-                peak_ok = sx[p2 + 1] < sx[p2] and np.all(left[:-1] <= left[1:]) and np.all(right[:-1] >= right[1:])
-            if peak_ok:
-                ipeak = (i + p2) // 2
-                if p2 > i and abs(debugplot) >= 10:
-                    _logger.warning(
-                        f"find_peaks_spectrum> plateau of {p2 - i + 1} pixels in [{i}, {p2}] "
-                        f"(possibly saturated), peak located at {ipeak}"
-                    )
-                xpeaks.append(ipeak)
-                i = p2 + nwinwidth - 1
-            else:
-                # no pixel inside the run can start a peak (no strict
-                # increase), so continue after the run
-                i = p2 + 1
+    for candidate in candidates:
+        if candidate < i:
+            continue
+        if candidate >= npix - nmed:
+            break
+        i = int(candidate)
+        # last pixel of the run of values equal to sx[i]
+        p2 = i
+        while p2 + 1 < npix and sx[p2 + 1] == sx[i]:
+            p2 += 1
+        # the right flank [p2, p2 + nmed] must lie within the array
+        peak_ok = p2 + nmed < npix
+        if peak_ok:
+            # strict decrease when leaving the run, non-decreasing
+            # left flank [i - nmed, i] and non-increasing right flank
+            # [p2, p2 + nmed]
+            peak_ok = sx[p2 + 1] < sx[p2] and not_up[i] == not_up[i - nmed] and not_down[p2 + nmed] == not_down[p2]
+        if peak_ok:
+            ipeak = (i + p2) // 2
+            if p2 > i and abs(debugplot) >= 10:
+                _logger.warning(
+                    f"find_peaks_spectrum> plateau of {p2 - i + 1} pixels in [{i}, {p2}] "
+                    f"(possibly saturated), peak located at {ipeak}"
+                )
+            xpeaks.append(ipeak)
+            i = p2 + nwinwidth - 1
         else:
-            i += 1
+            # no pixel inside the run can start a peak (no strict
+            # increase), so continue after the run
+            i = p2 + 1
 
     ixpeaks = np.array(xpeaks, dtype=int)
 
@@ -908,6 +917,45 @@ def find_peaks_spectrum(sx, nwinwidth, threshold=0, debugplot=0):
         _logger.info(f"find_peaks_spectrum> peaks: {ixpeaks}")
 
     return ixpeaks
+
+
+@functools.lru_cache(maxsize=64)
+def _parabola_matrix(x0, npoints):
+    """Least-squares matrix of a parabola fitted to npoints consecutive abscissae from x0
+
+    The coefficients (c0, c1, c2) of the parabola c0 + c1 x + c2 x² fitted
+    to the values y at x = x0, x0 + 1, ... are the product of this matrix
+    by y.
+    """
+    x = x0 + np.arange(npoints, dtype=float)
+    matrix = np.linalg.pinv(np.polynomial.polynomial.polyvander(x, 2))
+    matrix.flags.writeable = False
+    return matrix
+
+
+def _fit_parabola(x_fit, y_fit):
+    """Coefficients (c0, c1, c2) of the parabola fitted by least squares
+
+    The same result as Polynomial.cast(Polynomial.fit(x_fit, y_fit, 2)).coef
+    (up to rounding) for the consecutive abscissae of refine_peaks_spectrum,
+    with a matrix computed once for each window.
+
+    Parameters
+    ----------
+    x_fit : numpy.ndarray
+        Consecutive abscissae (x_fit[0], x_fit[0] + 1, ...).
+    y_fit : numpy.ndarray
+        Values to fit.
+
+    Returns
+    -------
+    numpy.ndarray
+        Coefficients (c0, c1, c2).
+    """
+    if not np.all(np.isfinite(y_fit)):
+        # keep the behaviour of Polynomial.fit with non-finite values
+        return Polynomial.cast(Polynomial.fit(x_fit, y_fit, 2)).coef
+    return _parabola_matrix(float(x_fit[0]), len(x_fit)) @ y_fit
 
 
 def _parabola_vertex(coef, x_fit):
@@ -1236,9 +1284,7 @@ def refine_peaks_spectrum(
 
         # refine the peak location using the selected method
         if final_method == "poly2":
-            poly_funct = Polynomial.fit(x_fit, y_fit, 2)
-            poly_funct = Polynomial.cast(poly_funct)
-            coef = poly_funct.coef
+            coef = _fit_parabola(x_fit, y_fit)
             # use jmax when the fitted parabola has no maximum within the window
             xvertex = _parabola_vertex(coef, x_fit)
             refined_peak = jmax + (xvertex if xvertex is not None else 0.0)
@@ -1257,9 +1303,7 @@ def refine_peaks_spectrum(
         elif final_method in ["gaussian", "gaussian+moments", "skewnorm"]:
             # Gaussian fit (parabola fitted to log(y)): final result for
             # "gaussian" and "gaussian+moments", initial guess for "skewnorm"
-            poly_funct = Polynomial.fit(x_fit, np.log(y_fit), 2)
-            poly_funct = Polynomial.cast(poly_funct)
-            coef = poly_funct.coef
+            coef = _fit_parabola(x_fit, np.log(y_fit))
             if len(coef) == 3:
                 # use jmax when the fitted parabola has no maximum within the window
                 xvertex = _parabola_vertex(coef, x_fit)
@@ -1452,7 +1496,7 @@ def refine_peaks_spectrum(
             xmin, xmax = ax.get_xlim()
             x_plot = np.linspace(start=xmin, stop=xmax, num=1000, dtype=float)
             if final_method == "poly2":
-                y_plot = poly_funct(x_plot)
+                y_plot = Polynomial(coef)(x_plot)
                 ax.plot(x_plot, y_plot, color="red", label="Fitted curve")
             elif final_method == "skewnorm":
                 if skn is not None:
