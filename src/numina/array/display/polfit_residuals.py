@@ -552,6 +552,58 @@ def polfit_residuals_with_sigma_rejection(
     return poly, yres, reject
 
 
+def _cook_distance_closed_form(x, yres, deg, reject, residual_variance):
+    """Cook's distances of polfit_residuals_with_cook_rejection from a single fit
+
+    The distance of each fitted point i is the sum of the squared
+    residuals, over all the fitted points, of the fit without point i,
+    divided by 2 * residual_variance. With e the residuals of the fit with
+    all the fitted points and h the diagonal of its hat matrix, the
+    residual of point i in the fit without it is e_i / (1 - h_ii), and the
+    sum of the squared residuals of the other points is
+    sum(e**2) - e_i**2 / (1 - h_ii), so no new fit is needed.
+
+    Parameters
+    ----------
+    x : numpy.ndarray
+        Abscissae of all the points.
+    yres : numpy.ndarray
+        Residuals of all the points with respect to the fit to the points
+        not rejected.
+    deg : int
+        Degree of the polynomial.
+    reject : numpy.ndarray
+        Boolean array, True for the rejected points.
+    residual_variance : float
+        Residual variance of the fit.
+
+    Returns
+    -------
+    numpy.ndarray or None
+        The distances (infinite for the rejected points), or None when a
+        point has a leverage close to 1 (repeated abscissae, for example)
+        and the fits without each point are needed.
+    """
+    fitted = np.logical_not(reject)
+    xfitted = x[fitted]
+    xmin, xmax = xfitted.min(), xfitted.max()
+    if not xmax > xmin:
+        return None
+    # the same scaling of the abscissae as Polynomial.fit, for a well
+    # conditioned Vandermonde matrix
+    t = (2 * xfitted - (xmin + xmax)) / (xmax - xmin)
+    q, _ = np.linalg.qr(np.polynomial.polynomial.polyvander(t, deg))
+    leverage = np.sum(q * q, axis=1)
+    if not np.all(leverage < 1 - 1e-8):
+        return None
+    e = yres[fitted]
+    one_minus_h = 1 - leverage
+    sum_loo = np.sum(e * e) - e * e / one_minus_h + (e / one_minus_h) ** 2
+    cook_distance = np.full(x.size, np.inf)
+    cook_distance[fitted] = sum_loo / (2 * residual_variance)
+    return cook_distance
+
+
 def polfit_residuals_with_cook_rejection(
     x,
     y,
@@ -727,35 +779,39 @@ def polfit_residuals_with_cook_rejection(
         # check that there is room to remove two points with the
         # current polynomial degree
         if deg <= npoints_effective - 2:
-            cook_distance = np.zeros(npoints)
-            table_cook_distance = Table(names=["index", "cook_distance"], dtype=[int, float])
-            table_cook_distance["cook_distance"].info.format = ".3f"
-            for i in range(npoints):
-                if not reject[i]:
-                    reject_cook = np.copy(reject)
-                    reject_cook[i] = True
-                    poly_cook, yres_cook = polfit_residuals(
-                        x=x,
-                        y=y,
-                        deg=deg,
-                        reject=reject_cook,
-                        color=color,
-                        size=size,
-                        xlim=xlim,
-                        ylim=ylim,
-                        ylimres_with_rejected=ylimres_with_rejected,
-                        xlabel=xlabel,
-                        ylabel=ylabel,
-                        title="Computing Cook's distance for point " + str(i + 1),
-                        use_r=False,
-                        debugplot=0,
-                    )
-                    yres_cook_fitted = yres_cook[np.logical_not(reject)]
-                    cook_distance[i] = np.sum(yres_cook_fitted * yres_cook_fitted) / (2 * residual_variance)
-                else:
-                    cook_distance[i] = np.inf
-                table_cook_distance.add_row([i, cook_distance[i]])
+            cook_distance = _cook_distance_closed_form(x, yres, deg, reject, residual_variance)
+            if cook_distance is None:
+                # repeat the fit without each point
+                cook_distance = np.zeros(npoints)
+                for i in range(npoints):
+                    if not reject[i]:
+                        reject_cook = np.copy(reject)
+                        reject_cook[i] = True
+                        poly_cook, yres_cook = polfit_residuals(
+                            x=x,
+                            y=y,
+                            deg=deg,
+                            reject=reject_cook,
+                            color=color,
+                            size=size,
+                            xlim=xlim,
+                            ylim=ylim,
+                            ylimres_with_rejected=ylimres_with_rejected,
+                            xlabel=xlabel,
+                            ylabel=ylabel,
+                            title="Computing Cook's distance for point " + str(i + 1),
+                            use_r=False,
+                            debugplot=0,
+                        )
+                        yres_cook_fitted = yres_cook[np.logical_not(reject)]
+                        cook_distance[i] = np.sum(yres_cook_fitted * yres_cook_fitted) / (2 * residual_variance)
+                    else:
+                        cook_distance[i] = np.inf
             if abs(debugplot) >= 10:
+                table_cook_distance = Table(
+                    [np.arange(npoints), cook_distance], names=["index", "cook_distance"], dtype=[int, float]
+                )
+                table_cook_distance["cook_distance"].info.format = ".3f"
                 logger.info(table_cook_distance)
             # determine median absolute cook distance, excluding points
             # already rejected
