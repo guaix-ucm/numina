@@ -60,9 +60,25 @@ def simulate_image2d_from_fitsfile(
     Returns
     -------
     simulated_x_ifu : `~numpy.ndarray`
-        Array of simulated photon X coordinates in the IFU.
-    simulated_y_ify : `~numpy.ndarray`
-        Array of simulated photon Y coordinates in the IFU.
+        Array of simulated photon X offsets (IFU pixels) with respect
+        to the center of the image.
+    simulated_y_ifu : `~numpy.ndarray`
+        Array of simulated photon Y offsets (IFU pixels) with respect
+        to the center of the image.
+
+    Raises
+    ------
+    ValueError
+        If the image has negative values or no signal after the
+        background subtraction and the threshold.
+
+    Notes
+    -----
+    Each photon is assigned to a pixel of the image with a probability
+    proportional to the signal in that pixel, and it is located at a
+    random position within that pixel. The center of the image
+    corresponds to offset (0, 0). The size of each image pixel in the
+    IFU is determined by 'diagonal_fov_arcsec' and the plate scales.
 
     """
 
@@ -107,24 +123,22 @@ def simulate_image2d_from_fitsfile(
 
     # flatten image to be simulated
     image1d = image2d_reference.flatten()
-    # compute normalized cumulative area
-    xpixel = 1 + np.arange(npixels)
-    cumulative_area = np.concatenate(([0], np.cumsum((image1d[:-1] + image1d[1:]) / 2 * (xpixel[1:] - xpixel[:-1]))))
-    normalized_cumulative_area = cumulative_area / cumulative_area[-1]
+    total_signal = np.sum(image1d)
+    if total_signal <= 0:
+        raise_ValueError(f"No signal in {infile} after background subtraction and threshold")
+    # probability of each pixel, proportional to its signal
+    probability = image1d / total_signal
     if plots:
         fig, ax = plt.subplots()
-        ax.plot(xpixel, normalized_cumulative_area, ".")
-        ax.set_xlabel("xpixel")
-        ax.set_ylabel("Normalized cumulative area")
+        ax.plot(1 + np.arange(npixels), np.cumsum(probability), ".")
+        ax.set_xlabel("pixel number in the flattened image (1-based)")
+        ax.set_ylabel("Cumulative probability")
         ax.set_title(os.path.basename(infile))
         plt.tight_layout()
         plt.show()
-    # invert normalized cumulative area using random uniform samples
-    unisamples = rng.uniform(low=0, high=1, size=nphotons)
-    simulated_pixel = np.interp(x=unisamples, xp=normalized_cumulative_area, fp=xpixel)
-    # compute histogram of 1D data
-    bins_pixel = 0.5 + np.arange(npixels + 1)
-    int_simulated_pixel, bin_edges = np.histogram(simulated_pixel, bins=bins_pixel)
+    # number of photons in each pixel: each photon is assigned independently to
+    # a pixel with the previous probabilities (multinomial distribution)
+    int_simulated_pixel = rng.multinomial(nphotons, probability)
     # reshape 1D into 2D image
     image2d_simulated = int_simulated_pixel.reshape((naxis2, naxis1))
     # scale factors to insert simulated image in requested field of view
@@ -132,9 +146,11 @@ def simulate_image2d_from_fitsfile(
     factor_x = abs((plate_scale / plate_scale_x.to(u.arcsec / u.pix)).value)
     factor_y = abs((plate_scale / plate_scale_y.to(u.arcsec / u.pix)).value)
     # redistribute photons in each pixel of the simulated image using a
-    # random distribution within the considered pixel
-    jcenter = naxis1 / 2
-    icenter = naxis2 / 2
+    # random distribution within the considered pixel; pixel (i, j) (0-based)
+    # spans [j - jcenter - 0.5, j - jcenter + 0.5] along X (and similarly along Y),
+    # so that the center of the image corresponds to offset 0
+    jcenter = (naxis1 - 1) / 2
+    icenter = (naxis2 - 1) / 2
     simulated_x_ifu = []
     simulated_y_ifu = []
     for i, j in np.ndindex(naxis2, naxis1):
