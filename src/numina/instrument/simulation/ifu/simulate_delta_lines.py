@@ -14,10 +14,8 @@ import numpy as np
 from .raise_valueerror import raise_ValueError
 
 
-def simulate_delta_lines(
-    line_wave, line_flux, nphotons, wavelength_sampling, rng, wmin=None, wmax=None, plots=False, plot_title=None
-):
-    """Simulate spectrum defined from isolated wavelengths.
+def compute_delta_lines_cdf(line_wave, line_flux, wmin=None, wmax=None, plots=False, plot_title=None):
+    """Cumulative distribution function of a set of isolated lines.
 
     Parameters
     ----------
@@ -26,29 +24,31 @@ def simulate_delta_lines(
         wavelength of each line.
     line_flux : array_like
         Array-like object containing the individual flux of each line.
-    nphotons : int
-        Number of photons to be simulated
-    wavelength_sampling : str
-        Method to sample the wavelength values. Two options are valid:
-        - 'random': the wavelengt of each photon is randomly determined
-          using the spectrum shape as the density probability function.
-        - 'fixed': the wavelength of each photon is exactly determined
-          using the spectrum shape as the density probability function.
-    rng : `~numpy.random._generator.Generator`
-        Random number generator.
-    wmin : `~astropy.units.Quantity`
+    wmin : `~astropy.units.Quantity` or None, optional
         Minimum wavelength to be considered.
-    wmax : `~astropy.units.Quantity`
+    wmax : `~astropy.units.Quantity` or None, optional
         Maximum wavelength to be considered.
-    plots : bool
-        If True, plot input and output results.
-    plot_title : str or None
+    plots : bool, optional
+        If True, plot the input lines and the cumulative distribution
+        function.
+    plot_title : str or None, optional
         Plot title. Used only when 'plots' is True.
 
     Returns
     -------
-    simulated_wave : `~astropy.units.Quantity`
-        Wavelength of simulated photons.
+    line_wave : `~astropy.units.Quantity`
+        Wavelengths of the lines within [wmin, wmax].
+    line_flux : `~numpy.ndarray`
+        Flux of the previous lines.
+    cumsum : `~numpy.ndarray`
+        Normalized cumulative sum of the flux of the previous lines
+        (the last value is 1). The probability of each line is
+        proportional to its flux.
+
+    Raises
+    ------
+    ValueError
+        If the input arrays are not valid.
 
     """
 
@@ -122,6 +122,53 @@ def simulate_delta_lines(
         plt.tight_layout()
         plt.show()
 
+    return line_wave, line_flux, cumsum
+
+
+def simulate_delta_lines(
+    line_wave, line_flux, nphotons, wavelength_sampling, rng, wmin=None, wmax=None, plots=False, plot_title=None
+):
+    """Simulate spectrum defined from isolated wavelengths.
+
+    Parameters
+    ----------
+    line_wave : `~astropy.units.Quantity`
+        Numpy array (with astropy units) containing the individual
+        wavelength of each line.
+    line_flux : array_like
+        Array-like object containing the individual flux of each line.
+    nphotons : int
+        Number of photons to be simulated
+    wavelength_sampling : str
+        Method to sample the wavelength values. Two options are valid:
+        - 'random': the wavelengt of each photon is randomly determined
+          using the spectrum shape as the density probability function.
+        - 'fixed': the wavelength of each photon is exactly determined
+          using the spectrum shape as the density probability function.
+    rng : `~numpy.random._generator.Generator`
+        Random number generator.
+    wmin : `~astropy.units.Quantity`
+        Minimum wavelength to be considered.
+    wmax : `~astropy.units.Quantity`
+        Maximum wavelength to be considered.
+    plots : bool
+        If True, plot input and output results.
+    plot_title : str or None
+        Plot title. Used only when 'plots' is True.
+
+    Returns
+    -------
+    simulated_wave : `~astropy.units.Quantity`
+        Wavelength of simulated photons.
+
+    """
+
+    # lines within [wmin, wmax] and their normalized cumulative sum
+    line_wave, line_flux, cumsum = compute_delta_lines_cdf(
+        line_wave=line_wave, line_flux=line_flux, wmin=wmin, wmax=wmax, plots=plots, plot_title=plot_title
+    )
+    wave_unit = line_wave.unit
+
     if wavelength_sampling == "random":
         # samples following a uniform distribution
         unisamples = rng.uniform(low=0, high=1, size=nphotons)
@@ -153,9 +200,9 @@ def simulate_delta_lines(
         ax.stem(line_wave.value, line_flux / factor, markerfmt=" ", basefmt=" ")
         ax.plot(x_spectrum, y_spectrum, ".")
         if wmin is not None:
-            ax.axvline(wmin.value, linestyle="--", color="gray")
+            ax.axvline(wmin.to_value(wave_unit), linestyle="--", color="gray")
         if wmax is not None:
-            ax.axvline(wmax.value, linestyle="--", color="gray")
+            ax.axvline(wmax.to_value(wave_unit), linestyle="--", color="gray")
         ax.set_xlabel(f"Wavelength ({wave_unit})")
         ax.set_ylabel("Intensity (number of photons)")
         if plot_title is not None:

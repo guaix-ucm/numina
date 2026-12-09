@@ -76,6 +76,197 @@ def parse_slice_numbers(string):
     return result
 
 
+def compute_source_center(scene_block, wcs3d, logger=None):
+    """Pixel coordinates in the IFU of the center of a scene block source.
+
+    The center is defined by the keys 'ra_deg', 'dec_deg',
+    'delta_ra_arcsec' and 'delta_dec_arcsec' of the geometry of the
+    scene block (all of them are optional, with default value 0).
+
+    Parameters
+    ----------
+    scene_block : dict
+        Dictionary storing the scene block.
+    wcs3d : `~astropy.wcs.wcs.WCS`
+        WCS of the data cube.
+    logger : logging.Logger or None, optional
+        Logger for logging messages. If None, a default logger is used.
+
+    Returns
+    -------
+    x_center : `~numpy.ndarray`
+        X coordinate (0-dimensional array) of the center in the IFU,
+        using 1-based pixel coordinates (i.e., 1.0 is the center of
+        the first pixel).
+    y_center : `~numpy.ndarray`
+        Y coordinate (0-dimensional array) of the center in the IFU,
+        using 1-based pixel coordinates.
+
+    """
+
+    if logger is None:
+        logger = logging.getLogger(__name__)
+
+    if "ra_deg" in scene_block["geometry"]:
+        ra_deg = scene_block["geometry"]["ra_deg"]
+    else:
+        logger.debug("[faint]Assuming ra_deg: 0[/faint]")
+        ra_deg = 0.0
+    ra_deg *= u.deg
+    if "dec_deg" in scene_block["geometry"]:
+        dec_deg = scene_block["geometry"]["dec_deg"]
+    else:
+        logger.debug("[faint]Assuming dec_deg: 0[/faint]")
+        dec_deg = 0.0
+    dec_deg *= u.deg
+    if "delta_ra_arcsec" in scene_block["geometry"]:
+        delta_ra_arcsec = scene_block["geometry"]["delta_ra_arcsec"]
+    else:
+        logger.debug("[faint]Assuming delta_ra_deg: 0[/faint]")
+        delta_ra_arcsec = 0.0
+    delta_ra_arcsec *= u.arcsec
+    if "delta_dec_arcsec" in scene_block["geometry"]:
+        delta_dec_arcsec = scene_block["geometry"]["delta_dec_arcsec"]
+    else:
+        logger.debug("[faint]Assuming delta_dec_deg: 0[/faint]")
+        delta_dec_arcsec = 0.0
+    delta_dec_arcsec *= u.arcsec
+    x_center, y_center = wcs3d.celestial.world_to_pixel(
+        SkyCoord(ra=ra_deg + delta_ra_arcsec.to(u.deg), dec=dec_deg + delta_dec_arcsec.to(u.deg))
+    )
+    # the previous pixel coordinates are assumed to be 0 at the center
+    # of the first pixel in each dimension
+    x_center += 1
+    y_center += 1
+
+    return x_center, y_center
+
+
+def compute_gaussian_covariance(scene_block, plate_scale_x, plate_scale_y, logger=None):
+    """Covariance matrix of a source with 'gaussian' geometry.
+
+    The covariance matrix is computed in IFU pixel units for an
+    instrument position angle equal to zero; the rotation due to the
+    instrument position angle must be applied afterwards.
+
+    Parameters
+    ----------
+    scene_block : dict
+        Dictionary storing the scene block. Its geometry must contain
+        the key 'fwhm_ra_arcsec', and optionally 'fwhm_dec_arcsec'
+        (default: equal to 'fwhm_ra_arcsec') and 'position_angle_deg'
+        (default: 0).
+    plate_scale_x : `~astropy.units.Quantity`
+        Plate scale of the IFU in the X direction.
+    plate_scale_y : `~astropy.units.Quantity`
+        Plate scale of the IFU in the Y direction.
+    logger : logging.Logger or None, optional
+        Logger for logging messages. If None, a default logger is used.
+
+    Returns
+    -------
+    rotated_covariance : `~numpy.ndarray`
+        2x2 covariance matrix (pixel**2) of the X, Y offsets with
+        respect to the source center.
+
+    Raises
+    ------
+    ValueError
+        If the key 'fwhm_ra_arcsec' is missing.
+
+    """
+
+    if logger is None:
+        logger = logging.getLogger(__name__)
+
+    factor_fwhm_to_sigma = 1 / (2 * np.sqrt(2 * np.log(2)))
+
+    mandatory_keys = ["fwhm_ra_arcsec"]
+    for key in mandatory_keys:
+        if key not in scene_block["geometry"]:
+            raise_ValueError(f"Expected key '{key}' not found!")
+    fwhm_ra_arcsec = scene_block["geometry"]["fwhm_ra_arcsec"] * u.arcsec
+    if "fwhm_dec_arcsec" in scene_block["geometry"]:
+        fwhm_dec_arcsec = scene_block["geometry"]["fwhm_dec_arcsec"] * u.arcsec
+    else:
+        fwhm_dec_arcsec = fwhm_ra_arcsec
+        logger.debug(f"[faint]Assuming {fwhm_dec_arcsec=}[/faint]")
+    if "position_angle_deg" in scene_block["geometry"]:
+        position_angle_deg = scene_block["geometry"]["position_angle_deg"] * u.deg
+    else:
+        position_angle_deg = 0.0 * u.deg
+        logger.debug(f"[faint]Assuming {position_angle_deg=}[/faint]")
+    # covariance matrix for the multivariate normal
+    std_x = fwhm_ra_arcsec * factor_fwhm_to_sigma / plate_scale_x.to(u.arcsec / u.pix)
+    std_y = fwhm_dec_arcsec * factor_fwhm_to_sigma / plate_scale_y.to(u.arcsec / u.pix)
+    rotation_matrix = np.array(  # note the sign to rotate N -> E -> S -> W
+        [
+            [np.cos(position_angle_deg), np.sin(position_angle_deg)],
+            [-np.sin(position_angle_deg), np.cos(position_angle_deg)],
+        ]
+    )
+    covariance = np.diag([std_x.value**2, std_y.value**2])
+    rotated_covariance = np.dot(rotation_matrix.T, np.dot(covariance, rotation_matrix))
+
+    return rotated_covariance
+
+
+def apply_differential_refraction(
+    x_ifu, y_ifu, wave, airmass, parallactic_angle, reference_wave_vacuum_differential_refraction, wcs3d
+):
+    """Shift IFU positions due to the differential atmospheric refraction.
+
+    Parameters
+    ----------
+    x_ifu : `~numpy.ndarray`
+        X coordinates in the IFU (1-based pixel coordinates).
+    y_ifu : `~numpy.ndarray`
+        Y coordinates in the IFU (1-based pixel coordinates).
+    wave : `~astropy.units.Quantity`
+        Vacuum wavelength corresponding to each position.
+    airmass : float
+        Airmass.
+    parallactic_angle : `~astropy.units.Quantity`
+        Parallactic angle. This number must be within the range
+        [-90,+90] deg.
+    reference_wave_vacuum_differential_refraction : `~astropy.units.Quantity`
+        Reference wavelength to compute the differential refraction
+        correction. This wavelength corresponds to a correction of
+        zero.
+    wcs3d : `~astropy.wcs.wcs.WCS`
+        WCS of the data cube.
+
+    Returns
+    -------
+    x_ifu_corrected : `~numpy.ndarray`
+        Corrected X coordinates in the IFU (1-based pixel coordinates).
+    y_ifu_corrected : `~numpy.ndarray`
+        Corrected Y coordinates in the IFU (1-based pixel coordinates).
+
+    """
+
+    differential_refraction = compute_adr_wavelength(
+        airmass=airmass,
+        reference_wave_vacuum=reference_wave_vacuum_differential_refraction,
+        wave_vacuum=wave,
+    )
+    # compute RA and DEC of each position
+    coor = wcs3d.celestial.pixel_to_world(x_ifu - 1.0, y_ifu - 1.0)
+    ra = coor.ra
+    dec = coor.dec
+    # apply differential refraction correction (first declination
+    # and then right ascension; see Eq. (39) and (40), pp. 71-72,
+    # in Textbook on Spherical Astronomy, Smart, 1977).
+    dec += differential_refraction.to(u.deg) * np.cos(parallactic_angle)
+    ra += differential_refraction.to(u.deg) * np.sin(parallactic_angle) / np.cos(dec)
+    # recompute X, Y coordinates in the IFU focal plane
+    x_ifu_corrected, y_ifu_corrected = wcs3d.celestial.world_to_pixel(SkyCoord(ra=ra, dec=dec))
+    x_ifu_corrected += 1
+    y_ifu_corrected += 1
+
+    return x_ifu_corrected, y_ifu_corrected
+
+
 def generate_geometry_for_scene_block(
     scene_fname,
     scene_block,
@@ -221,67 +412,15 @@ def generate_geometry_for_scene_block(
         if len(simulated_x_ifu) != nphotons:
             raise ValueError(f"Unexpected {len(simulated_x_ifu)=} != {nphotons=}")
     elif geometry_type in ["gaussian", "point-like", "from-FITS-image"]:
-        if "ra_deg" in scene_block["geometry"]:
-            ra_deg = scene_block["geometry"]["ra_deg"]
-        else:
-            logger.debug("[faint]Assuming ra_deg: 0[/faint]")
-            ra_deg = 0.0
-        ra_deg *= u.deg
-        if "dec_deg" in scene_block["geometry"]:
-            dec_deg = scene_block["geometry"]["dec_deg"]
-        else:
-            logger.debug("[faint]Assuming dec_deg: 0[/faint]")
-            dec_deg = 0.0
-        dec_deg *= u.deg
-        if "delta_ra_arcsec" in scene_block["geometry"]:
-            delta_ra_arcsec = scene_block["geometry"]["delta_ra_arcsec"]
-        else:
-            logger.debug("[faint]Assuming delta_ra_deg: 0[/faint]")
-            delta_ra_arcsec = 0.0
-        delta_ra_arcsec *= u.arcsec
-        if "delta_dec_arcsec" in scene_block["geometry"]:
-            delta_dec_arcsec = scene_block["geometry"]["delta_dec_arcsec"]
-        else:
-            logger.debug("[faint]Assuming delta_dec_deg: 0[/faint]")
-            delta_dec_arcsec = 0.0
-        delta_dec_arcsec *= u.arcsec
-        x_center, y_center = wcs3d.celestial.world_to_pixel(
-            SkyCoord(ra=ra_deg + delta_ra_arcsec.to(u.deg), dec=dec_deg + delta_dec_arcsec.to(u.deg))
-        )
-        # the previous pixel coordinates are assumed to be 0 at the center
-        # of the first pixel in each dimension
-        x_center += 1
-        y_center += 1
+        x_center, y_center = compute_source_center(scene_block=scene_block, wcs3d=wcs3d, logger=logger)
         if geometry_type == "point-like":
             simulated_x_ifu = np.repeat(x_center, nphotons)
             simulated_y_ifu = np.repeat(y_center, nphotons)
         elif geometry_type == "gaussian":
-            mandatory_keys = ["fwhm_ra_arcsec"]
-            for key in mandatory_keys:
-                if key not in scene_block["geometry"]:
-                    raise_ValueError(f"Expected key '{key}' not found!")
-            fwhm_ra_arcsec = scene_block["geometry"]["fwhm_ra_arcsec"] * u.arcsec
-            if "fwhm_dec_arcsec" in scene_block["geometry"]:
-                fwhm_dec_arcsec = scene_block["geometry"]["fwhm_dec_arcsec"] * u.arcsec
-            else:
-                fwhm_dec_arcsec = fwhm_ra_arcsec
-                logger.debug(f"[faint]Assuming {fwhm_dec_arcsec=}[/faint]")
-            if "position_angle_deg" in scene_block["geometry"]:
-                position_angle_deg = scene_block["geometry"]["position_angle_deg"] * u.deg
-            else:
-                position_angle_deg = 0.0 * u.deg
-                logger.debug(f"[faint]Assuming {position_angle_deg=}[/faint]")
-            # covariance matrix for the multivariate normal
-            std_x = fwhm_ra_arcsec * factor_fwhm_to_sigma / plate_scale_x.to(u.arcsec / u.pix)
-            std_y = fwhm_dec_arcsec * factor_fwhm_to_sigma / plate_scale_y.to(u.arcsec / u.pix)
-            rotation_matrix = np.array(  # note the sign to rotate N -> E -> S -> W
-                [
-                    [np.cos(position_angle_deg), np.sin(position_angle_deg)],
-                    [-np.sin(position_angle_deg), np.cos(position_angle_deg)],
-                ]
+            # covariance matrix for the multivariate normal (instrument position angle equal to zero)
+            rotated_covariance = compute_gaussian_covariance(
+                scene_block=scene_block, plate_scale_x=plate_scale_x, plate_scale_y=plate_scale_y, logger=logger
             )
-            covariance = np.diag([std_x.value**2, std_y.value**2])
-            rotated_covariance = np.dot(rotation_matrix.T, np.dot(covariance, rotation_matrix))
             # simulate X, Y offsets with respect to the source center
             simulated_xy_ifu = rng.multivariate_normal(mean=[0.0, 0.0], cov=rotated_covariance, size=nphotons)
             # compensate for instrument position angle (the rotation is applied
@@ -352,26 +491,15 @@ def generate_geometry_for_scene_block(
     # apply differential refraction (as a function of wavelength)
     if (geometry_type != "flatfield") and (airmass > 1.0):
         logger.debug("Applying differential refraction correction as a function of wavelength")
-        differential_refraction = compute_adr_wavelength(
+        simulated_x_ifu_corrected, simulated_y_ifu_corrected = apply_differential_refraction(
+            x_ifu=simulated_x_ifu,
+            y_ifu=simulated_y_ifu,
+            wave=simulated_wave,
             airmass=airmass,
-            reference_wave_vacuum=reference_wave_vacuum_differential_refraction,
-            wave_vacuum=simulated_wave,
+            parallactic_angle=parallactic_angle,
+            reference_wave_vacuum_differential_refraction=reference_wave_vacuum_differential_refraction,
+            wcs3d=wcs3d,
         )
-        # compute RA and DEC of each simulated photon
-        simulated_coor = wcs3d.celestial.pixel_to_world(simulated_x_ifu - 1.0, simulated_y_ifu - 1.0)
-        simulated_ra = simulated_coor.ra
-        simulated_dec = simulated_coor.dec
-        # apply differential refraction correction (first declination
-        # and then right ascension; see Eq. (39) and (40), pp. 71-72,
-        # in Textbook on Spherical Astronomy, Smart, 1977).
-        simulated_dec += differential_refraction.to(u.deg) * np.cos(parallactic_angle)
-        simulated_ra += differential_refraction.to(u.deg) * np.sin(parallactic_angle) / np.cos(simulated_dec)
-        # recompute X, Y coordinates in the IFU focal plane
-        simulated_x_ifu_corrected, simulated_y_ifu_corrected = wcs3d.celestial.world_to_pixel(
-            SkyCoord(ra=simulated_ra, dec=simulated_dec)
-        )
-        simulated_x_ifu_corrected += 1
-        simulated_y_ifu_corrected += 1
         if plots:
             iok = np.argwhere(simulated_wave > 0 * u.m)
             # differential refraction (as a function of wavelength)

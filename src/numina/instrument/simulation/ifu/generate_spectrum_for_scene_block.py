@@ -7,18 +7,13 @@
 # License-Filename: LICENSE.txt
 #
 
-from astropy.io import fits
-from astropy.units import Unit
-import astropy.units as u
 import logging
-import numpy as np
-import os
 
 from .fapply_atmosphere_transmission import fapply_atmosphere_transmission
+from .read_spectrum_for_scene_block import read_spectrum_for_scene_block
 from .simulate_constant_photlam import simulate_constant_photlam
 from .simulate_delta_lines import simulate_delta_lines
 from .simulate_spectrum import simulate_spectrum
-from .raise_valueerror import raise_ValueError
 
 
 def generate_spectrum_for_scene_block(
@@ -93,109 +88,43 @@ def generate_spectrum_for_scene_block(
     if logger is None:
         logger = logging.getLogger(__name__)
 
-    spectrum_type = scene_block["spectrum"]["type"]
+    # read the spectrum defined in the scene block
+    spectrum = read_spectrum_for_scene_block(
+        scene_fname=scene_fname, scene_block=scene_block, faux_dict=faux_dict, wave_unit=wave_unit, logger=logger
+    )
+    spectrum_type = spectrum["type"]
     if spectrum_type == "delta-lines":
-        mandatory_keys = ["filename", "wave_column", "flux_column"]
-        for key in mandatory_keys:
-            if key not in scene_block["spectrum"]:
-                raise_ValueError(f"Expected key '{key}' not found!")
-        filename = scene_block["spectrum"]["filename"]
-        wave_column = scene_block["spectrum"]["wave_column"] - 1
-        flux_column = scene_block["spectrum"]["flux_column"] - 1
-        if filename[0] == "@":
-            # retrieve file name from dictionary of auxiliary
-            # file names for the considered instrument
-            filename = faux_dict[filename[1:]]
-        catlines = np.genfromtxt(filename)
-        line_wave = catlines[:, wave_column] * Unit(wave_unit)
-        if not np.all(np.diff(line_wave.value) > 0):
-            raise_ValueError(f"Wavelength array {line_wave=} is not sorted!")
-        line_flux = catlines[:, flux_column]
         simulated_wave = simulate_delta_lines(
-            line_wave=line_wave,
-            line_flux=line_flux,
+            line_wave=spectrum["wave"],
+            line_flux=spectrum["flux"],
             nphotons=nphotons,
             wavelength_sampling=wavelength_sampling,
             rng=rng,
             wmin=wave_min,
             wmax=wave_max,
             plots=plots,
-            plot_title=filename,
+            plot_title=spectrum["plot_title"],
         )
-    elif spectrum_type == "skycalc-radiance":
-        faux_skycalc = faux_dict["skycalc"]
-        with fits.open(faux_skycalc) as hdul:
-            skycalc_table = hdul[1].data
-        if wave_unit != Unit("nm"):
-            logger.info(f"Ignoring wave_unit: {wave_unit} (assuming {u.nm})")
-        wave = skycalc_table["lam"] * u.nm
-        if not np.all(np.diff(wave.value) > 0):
-            raise_ValueError(f"Wavelength array {wave=} is not sorted!")
-        flux = skycalc_table["flux"]
-        flux_type = "photlam"
+    elif spectrum_type in ["skycalc-radiance", "tabulated-spectrum"]:
         simulated_wave = simulate_spectrum(
-            wave=wave,
-            flux=flux,
-            flux_type=flux_type,
+            wave=spectrum["wave"],
+            flux=spectrum["flux"],
+            flux_type=spectrum["flux_type"],
             nphotons=nphotons,
             wavelength_sampling=wavelength_sampling,
             rng=rng,
             wmin=wave_min,
             wmax=wave_max,
-            convolve_sigma_km_s=0 * u.km / u.s,
+            convolve_sigma_km_s=spectrum["convolve_sigma_km_s"],
             nbins_histo=naxis1_detector.value,
             plots=plots,
-            plot_title=os.path.basename(faux_skycalc),
+            plot_title=spectrum["plot_title"],
             logger=logger,
         )
-    elif spectrum_type == "tabulated-spectrum":
-        mandatory_keys = ["filename", "wave_column", "flux_column", "flux_type"]
-        for key in mandatory_keys:
-            if key not in scene_block["spectrum"]:
-                raise_ValueError(f"Expected key '{key}' not found!")
-        filename = scene_block["spectrum"]["filename"]
-        wave_column = scene_block["spectrum"]["wave_column"] - 1
-        flux_column = scene_block["spectrum"]["flux_column"] - 1
-        flux_type = scene_block["spectrum"]["flux_type"]
-        if "redshift" in scene_block["spectrum"]:
-            redshift = float(scene_block["spectrum"]["redshift"])
-        else:
-            logger.debug("[faint]Assuming redshift: 0[/faint]")
-            redshift = 0.0
-        if "convolve_sigma_km_s" in scene_block["spectrum"]:
-            convolve_sigma_km_s = float(scene_block["spectrum"]["convolve_sigma_km_s"])
-        else:
-            logger.debug("[faint]Assuming convolve_sigma_km_s: 0[/faint]")
-            convolve_sigma_km_s = 0.0
-        convolve_sigma_km_s *= u.km / u.s
-        # read data
-        table_data = np.genfromtxt(filename)
-        wave = table_data[:, wave_column] * (1 + redshift) * Unit(wave_unit)
-        if not np.all(np.diff(wave.value) > 0):
-            raise_ValueError(f"Wavelength array {wave=} is not sorted!")
-        flux = table_data[:, flux_column]
-        simulated_wave = simulate_spectrum(
-            wave=wave,
-            flux=flux,
-            flux_type=flux_type,
-            nphotons=nphotons,
-            wavelength_sampling=wavelength_sampling,
-            rng=rng,
-            wmin=wave_min,
-            wmax=wave_max,
-            convolve_sigma_km_s=convolve_sigma_km_s,
-            nbins_histo=naxis1_detector.value,
-            plots=plots,
-            plot_title=os.path.basename(filename),
-            logger=logger,
-        )
-    elif spectrum_type == "constant-flux":
+    else:  # constant-flux (the spectrum type has already been checked)
         simulated_wave = simulate_constant_photlam(
             wmin=wave_min, wmax=wave_max, nphotons=nphotons, wavelength_sampling=wavelength_sampling, rng=rng
         )
-    else:
-        simulated_wave = None  # avoid PyCharm warning (not aware of raise ValueError)
-        raise_ValueError(f"Unexpected {spectrum_type=} in file {scene_fname}")
 
     # apply atmosphere transmission
     if apply_atmosphere_transmission:

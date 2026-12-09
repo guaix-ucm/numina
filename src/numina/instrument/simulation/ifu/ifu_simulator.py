@@ -58,10 +58,10 @@ import numpy as np
 import os
 from pathlib import Path
 from rich.console import Console
-from rich.pretty import pretty_repr
 import time
 import yaml
 
+from .check_scene_block import check_scene_block
 from .define_3d_wcs import get_wvparam_from_wcs3d
 from .define_3d_wcs import wcs_to_header_using_cd_keywords
 from .display_skycalc import display_skycalc
@@ -419,17 +419,6 @@ def ifu_simulator(
         logger=logger,
     )
 
-    required_keys_in_scene_block = {
-        "scene_block_name",
-        "spectrum",
-        "geometry",
-        "nphotons",
-        "wavelength_sampling",  # default: random
-        "apply_atmosphere_transmission",  # default: True
-        "apply_seeing",  # default: True
-        "render",  # default: True
-    }
-
     nphotons_all = 0
     simulated_wave_all = None
     simulated_x_ifu_all = None
@@ -439,61 +428,20 @@ def ifu_simulator(
     with open(scene_fname, "rt") as fstream:
         scene_dict = yaml.safe_load_all(fstream)
         for scene_block in scene_dict:
-            if "scene_block_name" not in scene_block.keys():
-                logger.info(" ")
-                logger.info(f"[red]ERROR while processing {scene_fname}[/red]")
-                raise_ValueError("key scene_block_name not found!")
-            scene_block_name = scene_block["scene_block_name"]
-            logger.info(f"[green]* Processing: {scene_block_name}[/green]")
-            # insert default values for keys not provided
-            if "wavelength_sampling" not in scene_block.keys():
-                scene_block["wavelength_sampling"] = "random"
-                logger.info(f"[cyan]WARNING: asumming {scene_block['wavelength_sampling']=}[/cyan]")
-            if "render" not in scene_block.keys():
-                scene_block["render"] = True
-                logger.info(f"[cyan]WARNING: asumming {scene_block['render']=}[/cyan]")
-            if "apply_atmosphere_transmission" not in scene_block.keys():
-                scene_block["apply_atmosphere_transmission"] = True
-                logger.info(f"[cyan]WARNING: asumming {scene_block['apply_atmosphere_transmission']=}[/cyan]")
-            if "apply_seeing" not in scene_block.keys():
-                scene_block["apply_seeing"] = True
-                logger.info(f"[cyan]WARNING: asumming {scene_block['apply_seeing']=}[/cyan]")
-            scene_block_keys = set(scene_block.keys())
-            # insert default values
-            if scene_block_keys != required_keys_in_scene_block:
-                logger.info(f"[red]ERROR while processing: {scene_fname}[/red]")
-                logger.info(f"[blue]expected keys..: [/blue]{required_keys_in_scene_block}")
-                logger.info(f"[blue]keys found.....: [/blue]{scene_block_keys}")
-                list_unexpected_keys = list(scene_block_keys.difference(required_keys_in_scene_block))
-                if len(list_unexpected_keys) > 0:
-                    logger.info(f"[red]unexpected keys: [/red]{list_unexpected_keys}")
-                list_missing_keys = list(required_keys_in_scene_block.difference(scene_block_keys))
-                if len(list_missing_keys) > 0:
-                    logger.info(f"[red]missing keys...: [/red]{list_missing_keys}")
-                logger.info(f"scene_block={pretty_repr(scene_block)}")
-                raise_ValueError(f"Invalid format in file: {scene_fname}")
-            logger.debug(f"scene_block={pretty_repr(scene_block)}")
-
-            nphotons = int(float(scene_block["nphotons"]) * flux_factor)
-            logger.info(f"Number of photons to be simulated for this block: {nphotons}")
-            wavelength_sampling = scene_block["wavelength_sampling"]
-            if wavelength_sampling not in ["random", "fixed"]:
-                raise_ValueError(f"Unexpected {wavelength_sampling=}")
-            apply_atmosphere_transmission = scene_block["apply_atmosphere_transmission"]
-            if atmosphere_transmission == "none" and apply_atmosphere_transmission:
-                logger.info(f"[cyan]WARNING: {apply_atmosphere_transmission=} when {atmosphere_transmission=}[/cyan]")
-                logger.info(f"{atmosphere_transmission=} overrides {apply_atmosphere_transmission=}")
-                logger.info("The atmosphere transmission will not be applied!")
-                apply_atmosphere_transmission = False
-            apply_seeing = scene_block["apply_seeing"]
-            if apply_seeing:
-                if seeing_fwhm_arcsec.value < 0:
-                    raise_ValueError(f"Unexpected {seeing_fwhm_arcsec=}")
-                elif seeing_fwhm_arcsec == 0:
-                    logger.info(f"[cyan]WARNING: {apply_seeing=} when {seeing_fwhm_arcsec=}[/cyan]")
-                    logger.info("Seeing effect will not be applied!")
-                    apply_seeing = False
-            render = scene_block["render"]
+            # check scene block, insert default values and derive the parameters to render it
+            block_parameters = check_scene_block(
+                scene_fname=scene_fname,
+                scene_block=scene_block,
+                flux_factor=flux_factor,
+                atmosphere_transmission=atmosphere_transmission,
+                seeing_fwhm_arcsec=seeing_fwhm_arcsec,
+                logger=logger,
+            )
+            nphotons = block_parameters["nphotons"]
+            wavelength_sampling = block_parameters["wavelength_sampling"]
+            apply_atmosphere_transmission = block_parameters["apply_atmosphere_transmission"]
+            apply_seeing = block_parameters["apply_seeing"]
+            render = block_parameters["render"]
             if nphotons > 0 and render:
                 # set wavelength unit and range
                 wave_unit, wave_min, wave_max = set_wavelength_unit_and_range(
