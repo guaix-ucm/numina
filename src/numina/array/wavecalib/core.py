@@ -402,12 +402,15 @@ def find_fxpeaks(
 
     # print peak location and width of fitted lines
     logger.info(f"Number of lines found: {len(fxpeaks)}")
-    lines_found_table = Table(names=["line_number", "channel", "width"], dtype=[int, float, float])
-    lines_found_table["channel"].info.format = ".3f"
-    lines_found_table["width"].info.format = ".3f"
-    for i, (fx, sx) in enumerate(zip(fxpeaks, sxpeaks)):
-        lines_found_table.add_row([i, fx + 1, sx])
-    logger.debug(lines_found_table)
+    if logger.isEnabledFor(logging.DEBUG):
+        lines_found_table = Table(
+            [np.arange(len(fxpeaks)), fxpeaks + 1, sxpeaks],
+            names=["line_number", "channel", "width"],
+            dtype=[int, float, float],
+        )
+        lines_found_table["channel"].info.format = ".3f"
+        lines_found_table["width"].info.format = ".3f"
+        logger.debug(lines_found_table)
 
     # display median spectrum and peaks if requested
     if extra_plots:

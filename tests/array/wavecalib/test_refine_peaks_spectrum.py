@@ -267,3 +267,18 @@ def test_return_dict_result_fallback_or_invalid_vertex(method):
     _, _, dict_result = refine_peaks_spectrum(sx, np.array([30]), nwinwidth=7, method=method, return_dict_result=True)
     assert dict_result["final_method"] == "poly2"
     assert not dict_result["fit_ok"]
+
+
+@pytest.mark.parametrize("npoints", [3, 5, 7, 11])
+@pytest.mark.parametrize("start", [0, -2, -5])
+def test_fit_parabola(npoints, start):
+    """The same coefficients as Polynomial.fit"""
+    from numpy.polynomial import Polynomial
+
+    from numina.array.wavecalib.peaks_spectrum import _fit_parabola
+
+    rng = np.random.default_rng(npoints - start)
+    x = start + np.arange(npoints, dtype=float)
+    y = 2.0 + 0.3 * x - 0.1 * x**2 + rng.normal(0, 0.05, npoints)
+    expected = Polynomial.cast(Polynomial.fit(x, y, 2)).coef
+    assert np.allclose(_fit_parabola(x, y), expected, rtol=1e-12, atol=1e-12)
