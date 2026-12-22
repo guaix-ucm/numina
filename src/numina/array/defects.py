@@ -34,15 +34,22 @@ In an ECSV file, the table has the columns:
 and the meta has ``shape``, the shape of the image of the mask (rows,
 columns), and, as the other calibration files, the envelope of numina
 (``uuid``, ``profile``...).
+
+The script ``numina-defects-mask`` writes the mask of a table on a date in
+a FITS file, to display it (with ds9, for example) or to use it as a mask
+without dates.
 """
 
+import argparse
 import datetime
 import os
+import sys
 import typing
+import uuid
 
 import numpy
 
-from numina.array.dqflags import ALL, unknown_bits
+from numina.array.dqflags import ALL, DQFlag, flag_names, unknown_bits
 
 #: Columns that the table must have
 REQUIRED_COLUMNS = ("row_start", "row_end", "col_start", "col_end", "flags", "valid_from", "valid_to")
@@ -240,3 +247,101 @@ class DefectTable:
             mask.setflags(write=False)
             self._cache[key] = mask
         return self._cache[key]
+
+
+def mask_hdu(table, date=None, flags=ALL):
+    """The mask of `table` on `date` as a FITS primary HDU
+
+    The data are 16 bit integers with the flags of :class:`DQFlag`. The
+    header has a new ``UUID``, ``INSTRUME`` and ``INSCONF`` from the
+    table, and the table, the date and the flags used.
+    """
+    from astropy.io import fits
+
+    date = parse_date(date)
+    mask = table.mask(date, flags=flags)
+    hdu = fits.PrimaryHDU(mask.astype("int16"))
+    hdr = hdu.header
+    if table.meta.get("instrument"):
+        hdr["INSTRUME"] = table.meta["instrument"]
+    if table.profile:
+        hdr["INSCONF"] = (table.profile, "Profile of the instrument")
+    hdr["UUID"] = (str(uuid.uuid4()), "Identifier of this mask")
+    if table.uuid:
+        hdr["DQTABLE"] = (table.uuid, "UUID of the table of defects")
+    hdr["DQDATE"] = (date.isoformat() if date is not None else "none", "Date of the mask")
+    hdr["DQFLAGS"] = (int(flags), "Flags of the table included in the mask")
+    if table.source:
+        hdr["history"] = f"Mask of the table of defects {os.path.basename(table.source)}"
+    for flag in DQFlag:
+        if flag.value:
+            hdr["comment"] = f"pixel value with flag {flag.name}: {flag.value}"
+    return hdu
+
+
+def _parse_flags(text):
+    """Flags given as an integer or as names separated by commas, DEAD,HOT"""
+    text = text.strip()
+    if text.isdigit():
+        value = int(text)
+    else:
+        value = 0
+        for name in text.split(","):
+            name = name.strip().upper()
+            if name not in DQFlag.__members__:
+                raise argparse.ArgumentTypeError(f"unknown flag {name}, the flags are {', '.join(flag_names(ALL))}")
+            value |= DQFlag[name].value
+    if unknown_bits(value):
+        raise argparse.ArgumentTypeError(f"{value} has bits that are not flags of DQFlag")
+    return value
+
+
+def main(args=None):
+    """Write the mask of a table of defects on a date in a FITS file"""
+    parser = argparse.ArgumentParser(
+        prog="numina-defects-mask",
+        description="Write the mask of a table of defects (ECSV) on a date in a FITS file, with the flags of DQFlag",
+    )
+    parser.add_argument("table", help="table of defects, ECSV")
+    parser.add_argument("outfile", help="output FITS file")
+    when = parser.add_mutually_exclusive_group()
+    when.add_argument("--date", help="date of the mask, ISO 8601 (needed if the regions of the table have dates)")
+    when.add_argument("--image", help="FITS image, the date of the mask is its DATE-OBS")
+    parser.add_argument(
+        "--flags",
+        type=_parse_flags,
+        default=int(ALL),
+        help="flags included in the mask, an integer or names separated by commas (DEAD,HOT); default: all",
+    )
+    parser.add_argument("--overwrite", action="store_true", help="overwrite the output file")
+    args = parser.parse_args(args)
+
+    table = DefectTable.from_ecsv(args.table)
+    date = args.date
+    if args.image:
+        from astropy.io import fits
+
+        date = fits.getheader(args.image).get("DATE-OBS")
+        if date is None:
+            parser.error(f"{args.image} has no DATE-OBS")
+    if date is None and table.dated:
+        parser.error("the regions of the table have dates, give --date or --image")
+    try:
+        hdu = mask_hdu(table, date, flags=args.flags)
+    except ValueError as err:
+        parser.error(str(err))
+    hdu.writeto(args.outfile, overwrite=args.overwrite)
+
+    mask = hdu.data
+    when_text = f"on {hdu.header['DQDATE']}" if date is not None else "without date"
+    print(f"{args.outfile}: mask of {os.path.basename(args.table)} {when_text}, {numpy.count_nonzero(mask)} pixels")
+    for flag in DQFlag:
+        if flag.value:
+            count = numpy.count_nonzero(mask & flag.value)
+            if count:
+                print(f"  {flag.name} ({flag.value}): {count}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

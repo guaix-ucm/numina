@@ -144,3 +144,67 @@ def test_missing_shape(tmp_path):
     table.write(path, format="ascii.ecsv", overwrite=True)
     with pytest.raises(ValueError, match="has no shape"):
         DefectTable.from_ecsv(path)
+
+
+def test_main_dated(tmp_path, capsys):
+    """The mask of the date, with the flags of the regions, and the header"""
+    from astropy.io import fits
+
+    from numina.array.defects import main
+
+    table = write_table(
+        tmp_path / "bpm.ecsv",
+        [(2, 4, 3, 3, 1, "", ""), (6, 6, 1, 2, 4, "2020-01-01", ""), (0, 0, 0, 0, 8, "", "2019-01-01")],
+        profile="ca3558e3-e50d-4bbc-86bd-da50a0998a48",
+        instrument="TEST1",
+    )
+    out = tmp_path / "mask.fits"
+    assert main([str(table), str(out), "--date", "2021-05-01T22:00:00"]) == 0
+
+    with fits.open(out) as hdul:
+        data = hdul[0].data
+        hdr = hdul[0].header
+    assert data.dtype.kind == "i" and data.dtype.itemsize == 2
+    assert numpy.count_nonzero(data) == 5
+    assert (data[2:5, 3] == 1).all() and (data[6, 1:3] == 4).all()
+    assert hdr["DQTABLE"] == "4b0f3a52-2f7c-4d11-9a4a-1f2a3b4c5d6e"
+    assert hdr["DQDATE"] == "2021-05-01T22:00:00"
+    assert hdr["INSCONF"] == "ca3558e3-e50d-4bbc-86bd-da50a0998a48"
+    assert hdr["INSTRUME"] == "TEST1"
+    assert "DEAD (1): 3" in capsys.readouterr().out
+
+
+def test_main_image_date_and_flags(tmp_path):
+    from astropy.io import fits
+
+    from numina.array.defects import main
+
+    table = write_table(tmp_path / "bpm.ecsv", [(2, 4, 3, 3, 1, "", ""), (6, 6, 1, 2, 4, "2020-01-01", "")])
+    image = tmp_path / "image.fits"
+    hdu = fits.PrimaryHDU(numpy.zeros(SHAPE))
+    hdu.header["DATE-OBS"] = "2019-06-01T00:00:00"
+    hdu.writeto(image)
+    out = tmp_path / "mask.fits"
+    main([str(table), str(out), "--image", str(image), "--flags", "DEAD,HOT"])
+    assert numpy.count_nonzero(fits.getdata(out)) == 3
+
+    main([str(table), str(out), "--date", "2021-01-01", "--flags", "4", "--overwrite"])
+    assert numpy.count_nonzero(fits.getdata(out)) == 2
+
+
+def test_main_needs_date(tmp_path, capsys):
+    from numina.array.defects import main
+
+    table = write_table(tmp_path / "bpm.ecsv", [(6, 6, 1, 2, 4, "2020-01-01", "")])
+    with pytest.raises(SystemExit):
+        main([str(table), str(tmp_path / "mask.fits")])
+    assert "give --date or --image" in capsys.readouterr().err
+
+
+def test_main_unknown_flag(tmp_path, capsys):
+    from numina.array.defects import main
+
+    table = write_table(tmp_path / "bpm.ecsv", [(6, 6, 1, 2, 4, "", "")])
+    with pytest.raises(SystemExit):
+        main([str(table), str(tmp_path / "mask.fits"), "--flags", "DEAD,BROKEN"])
+    assert "unknown flag BROKEN" in capsys.readouterr().err
