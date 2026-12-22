@@ -1,9 +1,13 @@
 """Getters of correctors from the calibrations of a recipe"""
 
+import types
+
 import astropy.io.fits as fits
 import numpy
 
 import numina.processing as proc
+from numina.array.defects import DefectTable, Region
+from numina.array.dqflags import DQFlag
 from numina.core import BaseRecipe, DataFrame, ObservationResult, Requirement
 from numina.core.requirements import ObservationResultRequirement
 from numina.datamodel import DataModel, get_imgid
@@ -89,3 +93,12 @@ def test_flows_of_recipe():
     result = bias_flow(rinput.obresult.frames[0].open())
     assert numpy.allclose(result[0].data, 10.0)
     assert result[0].header["NUM-BS"] == BIAS_UUID
+
+
+def test_calibration_not_image():
+    """A table of defects is given to the corrector as it is, with its uuid"""
+    table = DefectTable([Region(1, 1, 1, 1, DQFlag.DEAD)], (4, 4), uuid=BIAS_UUID)
+    rinput = types.SimpleNamespace(master_bpm=table)
+    corrector = load_corrector(rinput, "master_bpm", proc.BadPixelCorrector, DataModel(), hwin=0, wwin=3)
+    assert corrector.bpm is table
+    assert corrector.calibid == BIAS_UUID

@@ -26,6 +26,9 @@ def load_corrector(rinput, key, corrector_class, datamodel, **kwargs):
 
     The corrector is built with the data of the primary HDU of the
     calibration, and its identifier, given by ``datamodel.get_imgid``.
+    A calibration that is not an image (it has no ``open`` method, as a
+    :class:`numina.array.defects.DefectTable`) is given to the corrector
+    as it is, with its attribute ``uuid`` as identifier.
 
     Parameters
     ----------
@@ -49,6 +52,11 @@ def load_corrector(rinput, key, corrector_class, datamodel, **kwargs):
     if value is None:
         _logger.info('"%s" not provided, ignored', key)
         return node.IdNode()
+    if not hasattr(value, "open"):
+        # a calibration that is not an image, such as a table of defects
+        calibid = getattr(value, "uuid", None) or "calibid-unknown"
+        _logger.info('loading "%s", %s', key, calibid)
+        return corrector_class(value, datamodel=datamodel, calibid=calibid, **kwargs)
     with value.open() as hdul:
         calibid = datamodel.get_imgid(hdul)
         _logger.info('loading "%s", %s', key, calibid)

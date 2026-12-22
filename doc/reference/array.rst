@@ -322,6 +322,18 @@ Once the module is created and loaded, a sample session would be:
 .. automodule:: numina.array.distortion
    :members:
 
+:mod:`numina.array.defects` --- Tables of the defects of a detector
+====================================================================
+
+.. automodule:: numina.array.defects
+   :members:
+
+:mod:`numina.array.dqflags` --- Flags of the quality of the pixels
+==================================================================
+
+.. automodule:: numina.array.dqflags
+   :members:
+
 :mod:`numina.array.fwhm` --- FWHM
 ===================================================
 

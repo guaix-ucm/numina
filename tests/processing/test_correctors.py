@@ -1,5 +1,6 @@
 """Correctors of numina.processing"""
 
+import datetime
 import logging
 
 import astropy.io.fits as fits
@@ -7,6 +8,8 @@ import numpy
 import pytest
 
 import numina.processing as proc
+from numina.array.defects import DefectTable, Region
+from numina.array.dqflags import DQFlag
 from numina.datamodel import DataModel
 
 UUID = "1c9b6a4e-7d2f-4b3a-9e8c-0f5d2a7b6c31"
@@ -83,6 +86,94 @@ def test_bpm_corrector():
     assert numpy.array_equal(result[0].data[good], data[good])
     assert result[0].header["NUM-BPM"] == "bpmid"
     assert "BPM correction with bpmid" in result[0].header["HISTORY"]
+
+
+def bpm_image():
+    hdul = image(0, shape=(4, 6), DATE_OBS="unused")
+    del hdul[0].header["DATE_OBS"]
+    hdul[0].data = numpy.arange(24, dtype="float32").reshape((4, 6)) ** 2
+    return hdul
+
+
+def corrected_pixels(result, data):
+    return {tuple(int(v) for v in idx) for idx in numpy.argwhere(result[0].data != data)}
+
+
+def flags_mask():
+    """A pixel with each value in row 1: DEAD, HOT, REDUCED, WARM, REDUCED|WARM, and an unknown bit"""
+    mask = numpy.zeros((4, 6), dtype="int16")
+    mask[1, :] = [1, 4, 8, 16, 24, 1024]
+    return mask
+
+
+def test_bpm_corrector_flags():
+    """Only the pixels with the flags given are corrected, the rest are counted as marked"""
+    hdul = bpm_image()
+    data = hdul[0].data.copy()
+    flags = DQFlag.DEAD | DQFlag.LOWRESP | DQFlag.HOT
+    result = proc.BadPixelCorrector(flags_mask(), calibid="bpmid", hwin=0, wwin=1, flags=flags)(hdul)
+    assert corrected_pixels(result, data) == {(1, 0), (1, 1)}
+    history = list(result[0].header["HISTORY"])
+    assert "BPM corrected pixels: 2 (DEAD 1, HOT 1)" in history
+    assert "BPM marked pixels, not corrected: 4 (REDUCED 2, WARM 2, other bits 1)" in history
+
+
+def test_bpm_corrector_all_nonzero():
+    """Without flags, every nonzero pixel is corrected, as before"""
+    hdul = bpm_image()
+    data = hdul[0].data.copy()
+    result = proc.BadPixelCorrector(flags_mask(), hwin=0, wwin=1)(hdul)
+    assert corrected_pixels(result, data) == {(1, col) for col in range(6)}
+
+
+def test_bpm_corrector_unknown_bits(caplog):
+    mask = flags_mask()
+    mask[2, 2] = -1
+    with caplog.at_level(logging.WARNING, logger="numina.processing"):
+        proc.BadPixelCorrector(mask, calibid="bpmid")
+    assert "the mask bpmid has 2 pixels with bits that are not flags of DQFlag" in caplog.text
+
+
+def test_bpm_corrector_float_mask():
+    hdul = bpm_image()
+    data = hdul[0].data.copy()
+    mask = flags_mask().astype("float32")
+    result = proc.BadPixelCorrector(mask, hwin=0, wwin=1, flags=DQFlag.HOT)(hdul)
+    assert corrected_pixels(result, data) == {(1, 1)}
+    with pytest.raises(ValueError, match="not integers"):
+        proc.BadPixelCorrector(mask + 0.5)
+
+
+def test_bpm_corrector_shape():
+    with pytest.raises(ValueError, match=r"has shape \(3, 3\)"):
+        proc.BadPixelCorrector(numpy.zeros((3, 3), dtype="uint8"), calibid="bpmid")(bpm_image())
+
+
+def test_bpm_corrector_table_same_as_image():
+    """A table without dates gives the same result as the image of its flags"""
+    table = DefectTable([Region(1, 1, 0, 0, DQFlag.DEAD), Region(1, 1, 2, 3, DQFlag.REDUCED)], (4, 6))
+    flags = DQFlag.DEAD | DQFlag.LOWRESP | DQFlag.HOT
+    with_table = proc.BadPixelCorrector(table, hwin=0, wwin=1, flags=flags)(bpm_image())
+    with_image = proc.BadPixelCorrector(table.mask(), hwin=0, wwin=1, flags=flags)(bpm_image())
+    assert numpy.array_equal(with_table[0].data, with_image[0].data)
+
+
+@pytest.mark.parametrize("date, corrected", [("2020-02-29T23:00:00", False), ("2020-03-02T01:00:00", True)])
+def test_bpm_corrector_table_dates(date, corrected):
+    """The mask of the table is the one of the date of observation of the frame"""
+    table = DefectTable([Region(1, 1, 1, 1, DQFlag.HOT, datetime.datetime(2020, 3, 1))], (4, 6))
+    hdul = bpm_image()
+    hdul[0].header["DATE-OBS"] = date
+    data = hdul[0].data.copy()
+    result = proc.BadPixelCorrector(table, calibid="bpmid", hwin=0, wwin=1)(hdul)
+    assert corrected_pixels(result, data) == ({(1, 1)} if corrected else set())
+    assert f"BPM mask for the date {date}" in list(result[0].header["HISTORY"])
+
+
+def test_bpm_corrector_table_without_date():
+    table = DefectTable([Region(1, 1, 1, 1, DQFlag.HOT, datetime.datetime(2020, 3, 1))], (4, 6))
+    with pytest.raises(ValueError, match="has no date of observation"):
+        proc.BadPixelCorrector(table, calibid="bpmid")(bpm_image())
 
 
 def test_bias_corrector_header():

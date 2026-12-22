@@ -14,13 +14,12 @@ import numpy
 import scipy.stats
 import scipy.ndimage
 from numina.array.blocks import max_blk_coverage, blk_nd_short
+from numina.array.dqflags import DQFlag
 
-# Values stored in integer masks
-# FIXME: hot and dead pixels have the same value, see
-# https://github.com/guaix-ucm/numina/issues/243
-PIXEL_HOT = 1
-PIXEL_DEAD = 1
-PIXEL_VALID = 0
+# Values stored in integer masks, flags of numina.array.dqflags
+PIXEL_HOT = int(DQFlag.HOT)
+PIXEL_DEAD = int(DQFlag.DEAD)
+PIXEL_VALID = int(DQFlag.GOOD)
 
 #
 HIGH_SIGMA = 200
@@ -78,7 +77,8 @@ def ccdmask(
 
     The values in the normalized ratio array above `uppercut`
     are flagged as hot pixels, and those below '-lowercut` are
-    flagged as dead pixels in the output mask.
+    flagged as dead pixels in the output mask, with the flags HOT (4) and
+    DEAD (1) of :class:`numina.array.dqflags.DQFlag`.
 
     :parameter flat1: an array representing a flat illuminated exposure.
     :parameter flat2: an array representing a flat illuminated exposure.
@@ -115,8 +115,8 @@ def ccdmask(
 
     ratio = numpy.zeros_like(flat1)
     invalid = numpy.zeros_like(flat1)
-    invalid[mask == PIXEL_HOT] = HIGH_SIGMA
-    invalid[mask == PIXEL_DEAD] = LOW_SIGMA
+    invalid[(mask & PIXEL_HOT) != 0] = HIGH_SIGMA
+    invalid[(mask & PIXEL_DEAD) != 0] = LOW_SIGMA
 
     gmask = mask == PIXEL_VALID
     _logger.info("valid points in input mask %d", numpy.count_nonzero(gmask))
@@ -130,7 +130,7 @@ def ccdmask(
     # we update the mask
     if numpy.any(zero_mask):
         mask, gmask, smask = update_mask(mask, gmask, zero_mask, PIXEL_DEAD)
-        invalid[mask == PIXEL_DEAD] = LOW_SIGMA
+        invalid[(mask & PIXEL_DEAD) != 0] = LOW_SIGMA
 
     # ratio of flats
     ratio[gmask] = flat2[gmask] / flat1[gmask]
@@ -235,7 +235,7 @@ def robust_std(valid, central, siglev):
 def comp_ratio(img1, img2, mask):
     """Compute the ratio ``img1 / img2``, set to 0 in invalid pixels.
 
-    Invalid pixels are those where ``mask`` is 1 or where any of the images is <= 0.
+    Invalid pixels are those where ``mask`` is not ``PIXEL_VALID`` or where any of the images is <= 0.
 
     Returns
     -------
@@ -244,7 +244,7 @@ def comp_ratio(img1, img2, mask):
     invalid : numpy.ndarray
         Boolean array, True for the invalid pixels.
     """
-    mask = mask == 1
+    mask = mask != PIXEL_VALID
     mask1 = img1 <= 0
     mask2 = img2 <= 0
     mask3 = mask1 | mask2 | mask

@@ -10,7 +10,8 @@
 import numpy
 import pytest
 
-from numina.array.cosmetics import cosmetics, ccdmask
+from numina.array.cosmetics import HIGH_SIGMA, LOW_SIGMA, ccdmask, comp_ratio, cosmetics
+from numina.array.dqflags import DQFlag
 
 
 def noisy_flat(shape, seed):
@@ -91,3 +92,40 @@ def test_ccdmask_region():
     ratio, bpm, sigma = ccdmask(flat1, flat2)
     assert bpm.sum() == 10
     assert bpm[0:10, 0].all()
+
+
+def test_ccdmask_hot_and_dead():
+    """Hot and dead pixels have different values, the flags HOT and DEAD (numina#243)"""
+    flat1 = noisy_flat((200, 200), seed=1)
+    flat2 = noisy_flat((200, 200), seed=2)
+    flat2[5, 5] = 2.0
+    flat2[7, 7] = 0.5
+    ratio, bpm, sigma = ccdmask(flat1, flat2, mode="full")
+    assert bpm[5, 5] == DQFlag.HOT
+    assert bpm[7, 7] == DQFlag.DEAD
+    assert numpy.count_nonzero(bpm) == 2
+
+
+def test_ccdmask_input_flags():
+    """Pixels of the input mask keep their values, hot ones get a high ratio"""
+    flat1 = noisy_flat((200, 200), seed=1)
+    flat2 = noisy_flat((200, 200), seed=2)
+    mask = numpy.zeros((200, 200), dtype="int")
+    mask[1, 1] = DQFlag.HOT
+    mask[2, 2] = DQFlag.DEAD
+    mask[3, 3] = DQFlag.WARM
+    ratio, bpm, sigma = ccdmask(flat1, flat2, mask, mode="full")
+    assert ratio[1, 1] == HIGH_SIGMA
+    assert ratio[2, 2] == LOW_SIGMA
+    assert (bpm[1, 1], bpm[2, 2], bpm[3, 3]) == (DQFlag.HOT, DQFlag.DEAD, DQFlag.WARM)
+
+
+def test_comp_ratio_any_flag():
+    """Any nonzero value of the mask makes the pixel invalid, not only 1"""
+    img = numpy.ones((3, 3))
+    mask = numpy.zeros((3, 3), dtype="int")
+    mask[0, 0] = DQFlag.HOT
+    mask[1, 1] = DQFlag.DEAD
+    ratio, invalid = comp_ratio(img, img, mask)
+    assert invalid[0, 0] and invalid[1, 1]
+    assert numpy.count_nonzero(invalid) == 2

@@ -11,8 +11,11 @@ import datetime
 import logging
 
 from astropy.io import fits
+import numpy
 
 import numina.array as array
+from numina.array.defects import DefectTable
+from numina.array.dqflags import ALL, DQFlag
 import numina.util.node as node
 import numina.datamodel as dm
 
@@ -103,10 +106,15 @@ TagOptionalCorrector = Corrector
 class BadPixelCorrector(Corrector):
     """A Node that corrects a frame from bad pixels.
 
+    The bad pixels are replaced by the median of their neighbours.
+
     Parameters
     ----------
-    badpixelmask : numpy.ndarray
-        Bad pixel mask, nonzero values mark the bad pixels.
+    badpixelmask : numpy.ndarray or numina.array.defects.DefectTable
+        Bad pixel mask. An image where each pixel is the OR of the flags of
+        :class:`numina.array.dqflags.DQFlag` of its defects, 0 for a good
+        pixel; or a table of defects with dates, whose mask is computed for
+        the date of each frame (``observation_date`` of the data model).
     datamodel : numina.datamodel.DataModel, optional
         Data model used to access the data of the frame.
     calibid : str
@@ -116,15 +124,42 @@ class BadPixelCorrector(Corrector):
     hwin, wwin : int
         Half height and half width of the window used to compute the median
         that replaces each bad pixel.
+    flags : int, optional
+        The flags of the pixels that are corrected: a pixel is corrected if
+        it has any of them. If None, every nonzero pixel of the mask is
+        corrected. The other pixels of the mask are counted in the HISTORY
+        of the frame, but not changed.
     """
 
-    def __init__(self, badpixelmask, datamodel=None, calibid="calibid-unknown", dtype="float32", hwin=2, wwin=2):
+    def __init__(
+        self, badpixelmask, datamodel=None, calibid="calibid-unknown", dtype="float32", hwin=2, wwin=2, flags=None
+    ):
 
         super().__init__(datamodel, calibid, dtype)
 
-        self.bpm = badpixelmask
+        if isinstance(badpixelmask, DefectTable):
+            self.bpm = badpixelmask
+        else:
+            self.bpm = _integer_mask(badpixelmask)
+            _warn_unknown_bits(self.bpm, self.calibid)
         self.hwin = hwin
         self.wwin = wwin
+        self.flags = None if flags is None else int(flags)
+
+    def mask_for(self, img):
+        """The mask for the frame `img`, and the date used (None if the mask has no dates)"""
+        if not isinstance(self.bpm, DefectTable):
+            return self.bpm, None
+        date = None
+        if self.bpm.dated:
+            try:
+                date = self.datamodel.extractor.extract("observation_date", img)
+            except (KeyError, ValueError):
+                date = None
+            if date is None:
+                imgid = self.get_imgid(img)
+                raise ValueError(f"the mask {self.calibid} has dates, and the frame {imgid} has no date of observation")
+        return self.bpm.mask(date), date
 
     def run(self, img):
         """Replace the bad pixels of the primary data by the median of their neighbours."""
@@ -135,16 +170,83 @@ class BadPixelCorrector(Corrector):
         _logger.debug("correcting bad pixel mask in %s", imgid)
 
         data = self.datamodel.get_data(img)
-        newdata = bpm.process_bpm_median(data, self.bpm, hwin=self.hwin, wwin=self.wwin, fill=0, reuse_values=True)
-        # newdata = array.fixpix(data, self.bpm)
+        mask, date = self.mask_for(img)
+        if mask.shape != data.shape:
+            raise ValueError(f"the mask {self.calibid} has shape {mask.shape}, the frame {imgid} {data.shape}")
+        if self.flags is None:
+            corrected = mask != 0
+        else:
+            corrected = (mask & self.flags) != 0
+        newdata = bpm.process_bpm_median(data, corrected, hwin=self.hwin, wwin=self.wwin, fill=0, reuse_values=True)
         # FIXME: this breaks datamodel abstraction
         img["primary"].data = newdata
         hdr = img["primary"].header
         hdr["NUM-BPM"] = self.calibid
         hdr["history"] = f"BPM correction with {self.calibid}"
+        if date is not None:
+            hdr["history"] = f"BPM mask for the date {date.isoformat()}"
+        hdr["history"] = f"BPM corrected pixels: {_describe(mask[corrected])}"
+        marked = (mask != 0) & ~corrected
+        if marked.any():
+            hdr["history"] = f"BPM marked pixels, not corrected: {_describe(mask[marked])}"
         t_str = datetime.datetime.now(datetime.UTC).isoformat()
         hdr["history"] = f"BPM correction time {t_str}"
         return img
+
+
+def _integer_mask(mask):
+    """The mask `mask` as an array of integers
+
+    Boolean masks give 0 and 1. Masks of floats must have integer values.
+    """
+    mask = numpy.asarray(mask)
+    if mask.dtype.kind in "iu":
+        return mask
+    if mask.dtype.kind == "b":
+        return mask.astype("uint8")
+    if mask.dtype.kind == "f":
+        if not numpy.all(numpy.isfinite(mask)) or numpy.any(mask != numpy.rint(mask)):
+            raise ValueError("the bad pixel mask has values that are not integers")
+        return mask.astype("int64")
+    raise ValueError(f"the bad pixel mask has values of type {mask.dtype}, not integers")
+
+
+def _warn_unknown_bits(mask, calibid):
+    """Log a warning with the number of pixels of `mask` with bits that are not flags of DQFlag"""
+    unknown = numpy.count_nonzero(_has_unknown_bits(mask))
+    if unknown:
+        _logger.warning(
+            "the mask %s has %d pixels with bits that are not flags of DQFlag (values >= %d or negative)",
+            calibid,
+            unknown,
+            int(ALL) + 1,
+        )
+
+
+def _has_unknown_bits(mask):
+    """True in the pixels of the integer array `mask` with bits that are not flags of DQFlag
+
+    A nonnegative value has such bits if it is greater than ``ALL``, negative values always have them.
+    """
+    return (mask < 0) | (mask > int(ALL))
+
+
+def _describe(values):
+    """Number of pixels in `values` (values of a mask) and number with each flag, as text"""
+    values = numpy.asarray(values).astype("int64")
+    parts = []
+    for flag in DQFlag:
+        if flag.value:
+            count = numpy.count_nonzero(values & flag.value)
+            if count:
+                parts.append(f"{flag.name} {count}")
+    unknown = numpy.count_nonzero(_has_unknown_bits(values))
+    if unknown:
+        parts.append(f"other bits {unknown}")
+    text = f"{values.size}"
+    if parts:
+        text += f" ({', '.join(parts)})"
+    return text
 
 
 class BiasCorrector(Corrector):
