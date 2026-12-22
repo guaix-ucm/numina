@@ -24,7 +24,7 @@ from numina.dal.registry import Registry
 from numina.schemas import validate as validate_schema
 from numina.dal.utils import PRODUCT_TEMPLATE_FIELDS, check_template, fill_template
 from numina.util.jsonencoder import ExtEncoder
-from numina.types.frame import DataFrameType
+from numina.types.dataframe import DataFrame
 from numina.types.qc import QC
 from numina.user.inittree import check_installed_datasets
 from numina.util.context import working_directory
@@ -331,18 +331,17 @@ class WorkEnvironment:
 
         Each frame is copied or linked (``action`` is ``copy`` or ``link``) from
         the data directory, and its filename is replaced by the name of the
-        installed file.
+        installed file. The frames are installed whatever the type of their
+        requirement, a frame type or a ``MultiType`` with a frame type.
         """
         _logger.debug("installing files from requirements")
 
         install_if_needed = self._calc_install_if_needed(action)
 
         for _, req in reqs.stored().items():
-            if isinstance(req.type, DataFrameType):
-                value = getattr(reqs, req.dest)
-                if value is None:
-                    continue
-
+            value = getattr(reqs, req.dest)
+            # only the frames in files, not those in memory
+            if isinstance(value, DataFrame) and value.filename is not None:
                 complete = os.path.abspath(os.path.join(self.datadir, value.filename))
 
                 head, tail = os.path.split(value.filename)

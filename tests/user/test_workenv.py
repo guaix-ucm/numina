@@ -3,6 +3,7 @@
 import os
 import shutil
 
+import numpy
 import pytest
 
 import numina.user.helpers as helpers
@@ -10,7 +11,9 @@ from numina.core.dataholders import Requirement
 from numina.core.oresult import ObservationResult
 from numina.core.recipeinout import RecipeInput
 from numina.types.dataframe import DataFrame
+from numina.types.array import ArrayType
 from numina.types.frame import DataFrameType
+from numina.types.multitype import MultiType
 from numina.user.helpers import WorkEnvironment, is_copy_of
 
 
@@ -149,3 +152,20 @@ def test_same_file_as_frame_and_requirement(tmp_path, datadir):
     work.installfiles_stage2(reqs, action="copy")
 
     assert reqs.master.filename == "master.fits"
+
+
+def test_requirement_multitype(tmp_path, datadir):
+    """The frames are installed also with a MultiType, other values are not"""
+    work = create_workenv(tmp_path, datadir)
+
+    class Input(RecipeInput):
+        mask = Requirement(MultiType(ArrayType, DataFrameType), "a frame or an array")
+        table = Requirement(MultiType(ArrayType, DataFrameType), "a frame or an array")
+
+    table = numpy.zeros(3)
+    reqs = Input(mask=DataFrame(filename=os.path.join("a", "master.fits")), table=table)
+    work.installfiles_stage2(reqs, action="copy")
+
+    assert reqs.mask.filename == "master.fits"
+    assert reqs.table is table
+    assert os.listdir(work.workdir) == ["master.fits"]

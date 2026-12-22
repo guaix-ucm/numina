@@ -200,3 +200,24 @@ def test_validate_failure_short_args(other):
         multi.validate(3)
 
     assert excinfo.value.args == (3, (AVal, other().internal_type))
+
+
+def test_load_multitype_formats(tmp_path):
+    """A file that the first type does not read, by its format, is read by the next one"""
+    import astropy.io.fits as fits
+    import numpy
+
+    import numina.store
+    from numina.types.dataframe import DataFrame
+    from numina.types.frame import DataFrameType
+
+    class TableType(DataType):
+        __numina_formats__ = {2: "_datatype_load"}
+
+        def __init__(self):
+            super().__init__(AVal)
+
+    path = tmp_path / "image.fits"
+    fits.writeto(path, numpy.zeros((2, 2)))
+    recover = numina.store.load(MultiType(TableType, DataFrameType), str(path))
+    assert isinstance(recover, DataFrame)

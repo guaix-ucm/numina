@@ -81,18 +81,22 @@ class MultiType(dt.DataType):
     def _datatype_load(self, obj):
         """Load `obj` with the first of the types that can load it.
 
+        A type cannot load `obj` if it raises KeyError, or FormatError
+        because the file is of other type or in a format it does not read.
+
         Raises
         ------
         TypeError
-            If all the types fail with KeyError.
+            If all the types fail.
         """
         import numina.store
+        from numina.store.envelope import FormatError
 
         faillures = []
         for subtype in self.node_type:
             try:
                 return numina.store.load(subtype, obj)
-            except KeyError:
+            except (KeyError, FormatError):
                 faillures.append(subtype)
         else:
             msg = f"types {faillures} cannot load 'obj'"
