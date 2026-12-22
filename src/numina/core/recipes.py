@@ -375,8 +375,8 @@ class BaseRecipe:
         ----------
         imgtypes : sequence
             For each element of `getters`, a type or None. The getter is
-            used if the type of a requirement is an instance of the type,
-            and always if None.
+            used if the type of a requirement, or one of the types of a
+            ``MultiType``, is an instance of the type, and always if None.
         getters : sequence
             Getters, or iterables of getters.
 
@@ -399,7 +399,7 @@ class BaseRecipe:
             else:
                 # Search
                 for key, val in self.RecipeInput.stored().items():
-                    if isinstance(val.type, rtype):
+                    if _is_of_type(val.type, rtype):
                         if isinstance(getter, collections.abc.Iterable):
                             used_getters.extend(getter)
                         else:
@@ -500,3 +500,12 @@ def timeit(method):
         return result
 
     return timed_method
+
+
+def _is_of_type(tipo, rtype):
+    """True if the type `tipo`, or one of its types if it is a MultiType, is an instance of `rtype`"""
+    from numina.types.multitype import MultiType
+
+    if isinstance(tipo, rtype):
+        return True
+    return isinstance(tipo, MultiType) and any(isinstance(subtype, rtype) for subtype in tipo.node_type)

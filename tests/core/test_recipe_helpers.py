@@ -93,6 +93,19 @@ def test_get_filters():
     assert used == [getter, getter, getter, other, other]
 
 
+def test_get_filters_multitype():
+    """A getter applies to the requirements of a MultiType with its type"""
+    from numina.types.array import ArrayType
+    from numina.types.multitype import MultiType
+
+    class MultiRecipe(BaseRecipe):
+        mask = Requirement(MultiType(ArrayType, OtherType), "a mask")
+
+    used = MultiRecipe().get_filters([OtherType, ArrayType, DataFrameType], [getter, [getter], getter])
+    assert used == [getter, getter, getter]
+    assert MultiRecipe().get_filters([type(None)], [getter]) == []
+
+
 class InitFiltersRecipe(FilterRecipe):
     def create_getters(self):
         return [[getter], [getter, getter]]
