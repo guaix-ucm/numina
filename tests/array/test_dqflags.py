@@ -1,6 +1,6 @@
 """Flags of the quality of the pixels"""
 
-from numina.array.dqflags import ALL, DQFlag, flag_names, flags_table, unknown_bits
+from numina.array.dqflags import ALL, DETECTOR_FLAGS, IMAGE_FLAGS, DQFlag, flag_names, flags_table, unknown_bits
 
 
 def test_values():
@@ -39,3 +39,9 @@ def test_flags_table():
     assert "GOOD" not in table
     assert table["DEAD"] == 1
     assert len(table) == 9
+
+
+def test_detector_and_image_flags():
+    """The flags are of the detector or of each image, not both"""
+    assert DETECTOR_FLAGS & IMAGE_FLAGS == 0
+    assert DETECTOR_FLAGS | IMAGE_FLAGS == ALL

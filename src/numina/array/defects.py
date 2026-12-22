@@ -24,7 +24,9 @@ In an ECSV file, the table has the columns:
     The rows and columns of the region, counted from 0, both ends
     included.
 ``flags``
-    The flags of the region (OR of the values of ``DQFlag``).
+    The flags of the region (OR of the values of ``DQFlag``), only flags
+    of the defects of the detector (``DETECTOR_FLAGS``): the flags of
+    each image, SATURATED and COSMIC, are not accepted.
 ``valid_from``, ``valid_to``
     ISO 8601 dates. The region applies from ``valid_from``, included,
     to ``valid_to``, excluded. An empty value means no limit.
@@ -49,7 +51,7 @@ import uuid
 
 import numpy
 
-from numina.array.dqflags import ALL, DQFlag, flag_names, unknown_bits
+from numina.array.dqflags import ALL, IMAGE_FLAGS, DQFlag, flag_names, unknown_bits
 
 #: Columns that the table must have
 REQUIRED_COLUMNS = ("row_start", "row_end", "col_start", "col_end", "flags", "valid_from", "valid_to")
@@ -150,6 +152,9 @@ class DefectTable:
             raise ValueError(f"{where}: no flags")
         if unknown_bits(region.flags):
             raise ValueError(f"{where}: flags {region.flags} have bits that are not defined")
+        if region.flags & IMAGE_FLAGS:
+            names = ", ".join(flag_names(region.flags & IMAGE_FLAGS))
+            raise ValueError(f"{where}: {names} are flags of each image, not defects of the detector")
         if region.valid_from is not None and region.valid_to is not None and region.valid_to <= region.valid_from:
             raise ValueError(f"{where}: ends ({region.valid_to}) before it starts ({region.valid_from})")
         return region

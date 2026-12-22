@@ -50,6 +50,14 @@ class DQFlag(enum.IntFlag):
 #: All the flags
 ALL = DQFlag(sum(flag.value for flag in DQFlag))
 
+#: Flags of the defects of the detector, in the bad pixel masks
+DETECTOR_FLAGS = (
+    DQFlag.DEAD | DQFlag.LOWRESP | DQFlag.HOT | DQFlag.REDUCED | DQFlag.WARM | DQFlag.TRAP | DQFlag.UNSTABLE
+)
+
+#: Flags of the pixels of each image, not of the detector
+IMAGE_FLAGS = DQFlag.SATURATED | DQFlag.COSMIC
+
 
 def flag_names(value):
     """The names of the flags set in `value`, in the order of their bits

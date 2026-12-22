@@ -122,6 +122,8 @@ def test_date_needed():
         (Region(0, 0, 0, 8, 1), "columns 0-8 outside 0-7"),
         (Region(0, 0, 0, 0, 0), "no flags"),
         (Region(0, 0, 0, 0, 1024), "not defined"),
+        (Region(0, 0, 0, 0, DQFlag.COSMIC), "COSMIC are flags of each image"),
+        (Region(0, 0, 0, 0, DQFlag.DEAD | DQFlag.SATURATED), "SATURATED are flags of each image"),
         (Region(0, 0, 0, 0, 1, datetime.datetime(2021, 1, 1), datetime.datetime(2020, 1, 1)), "before it starts"),
     ],
 )
