@@ -14,7 +14,12 @@ jobs:
     strategy:
       matrix:
         python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
-        os: ["macos-latest", "ubuntu-latest"]
+        os: ["ubuntu-latest"]
+        include:
+          # Only the oldest and the newest: GitHub has few machines of macOS,
+          # and cancels the jobs that do not get one in 15 minutes
+          - {python: "3.11", os: "macos-latest"}
+          - {python: "3.15", os: "macos-latest"}
 
     steps:
       - uses: actions/checkout@v7
