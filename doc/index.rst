@@ -10,12 +10,15 @@ Numina pipeline creation guide: :ref:`creation`
 
 Numina reference guide: :ref:`reference`.
 
+Numina maintenance guide: :ref:`maintenance`.
+
 .. toctree::
    :maxdepth: 1
 
    user/index
    creation/index
    reference/index
+   maintenance/index
    glossary
 
 Maintainers: Sergio Pascual sergiopr@fis.ucm.es, Nicolás Cardiel cardiel@ucm.es
