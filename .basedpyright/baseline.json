@@ -406,6 +406,32 @@
                 }
             }
         ],
+        "./src/numina/instrument/simulation/ifu/compute_expected_image3d_ifu.py": [
+            {
+                "code": "reportRedeclaration",
+                "range": {
+                    "startColumn": 12,
+                    "endColumn": 15,
+                    "lineCount": 1
+                }
+            },
+            {
+                "code": "reportRedeclaration",
+                "range": {
+                    "startColumn": 12,
+                    "endColumn": 25,
+                    "lineCount": 1
+                }
+            },
+            {
+                "code": "reportRedeclaration",
+                "range": {
+                    "startColumn": 12,
+                    "endColumn": 25,
+                    "lineCount": 1
+                }
+            }
+        ],
         "./src/numina/instrument/simulation/ifu/simulate_spectrum.py": [
             {
                 "code": "reportCallIssue",

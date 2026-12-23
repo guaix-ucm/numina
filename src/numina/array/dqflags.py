@@ -66,7 +66,7 @@ def flag_names(value):
     :func:`unknown_bits`.
     """
     value = int(value)
-    return [flag.name for flag in DQFlag if flag.value and value & flag.value]
+    return [str(flag.name) for flag in DQFlag if flag.value and value & flag.value]
 
 
 def unknown_bits(value):
