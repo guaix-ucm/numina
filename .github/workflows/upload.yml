@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Build wheels
-        uses: pypa/cibuildwheel@v4.3.5
+        uses: pypa/cibuildwheel@v4.4.0
         env:
           CIBW_BUILD: cp311-* cp312-* cp313-* cp314-* cp315-*
           # macos-latest runs on arm64, the x86_64 wheels are cross-compiled
